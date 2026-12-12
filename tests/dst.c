@@ -506,12 +506,110 @@ static void test_corruption(void) {
     remove(path);
 }
 
+
+/* Segmented build + merge must produce results identical to the
+ * single-builder oracle (same docids, bounds recomputed). */
+static void run_seed_segmented(uint64_t seed, int docs, int n_segments) {
+    char segpaths[16][128];
+    char merged[128];
+    snprintf(merged, sizeof merged, "/tmp/pidx-seg-%llu-merged.pidx",
+             (unsigned long long)seed);
+    gen_corpus((uint32_t)seed, docs);
+
+    int per = (docs + n_segments - 1) / n_segments;
+    for (int seg = 0; seg < n_segments; seg++) {
+        snprintf(segpaths[seg], sizeof segpaths[seg],
+                 "/tmp/pidx-seg-%llu-%d.pidx", (unsigned long long)seed, seg);
+        int base = seg * per;
+        int end = base + per < docs ? base + per : docs;
+        pidx_builder *b = pidx_builder_new2(0, (uint32_t)base);
+        CHECK(b != NULL, "seg builder_new2");
+        for (int d = base; d < end; d++) {
+            uint32_t id = UINT32_MAX;
+            int rc = pidx_builder_add_doc(
+                b, doc_paths[d], (uint32_t)strlen(doc_paths[d]), doc_texts[d],
+                (uint32_t)strlen(doc_texts[d]), doc_texts[d],
+                strlen(doc_texts[d]), &id);
+            CHECK(rc == PIDX_OK, "seg add_doc");
+            CHECK(id == (uint32_t)d, "seg docid base");
+        }
+        CHECK(pidx_builder_finish(b, segpaths[seg]) == PIDX_OK, "seg finish");
+    }
+    const char *segptrs[16];
+    for (int seg = 0; seg < n_segments; seg++)
+        segptrs[seg] = segpaths[seg];
+    CHECK(pidx_merge(segptrs, (uint32_t)n_segments, merged) == PIDX_OK,
+          "merge");
+    for (int seg = 0; seg < n_segments; seg++)
+        remove(segpaths[seg]);
+
+    int err = 0;
+    pidx_reader *r = pidx_open(merged, 0, &err);
+    CHECK(r != NULL && err == PIDX_OK, "merged open");
+    if (!r)
+        return;
+    CHECK(pidx_doc_count(r) == (uint64_t)docs, "merged doc count");
+    CHECK(pidx_docid_base(r) == 0, "merged base 0");
+
+    pidx_scratch *s = pidx_scratch_new();
+    struct {
+        const char *q;
+        const char *terms[3];
+        uint32_t n_terms;
+    } queries[] = {
+        {"compute_magic", {"compute_magic", "compute", "magic"}, 3},
+        {"engine", {"engine"}, 1},
+        {"compute magic", {"compute", "magic"}, 2},
+        {"inverted_index", {"inverted_index", "inverted", "index"}, 3},
+    };
+    for (size_t qi = 0; qi < sizeof queries / sizeof queries[0]; qi++) {
+        oscored_t want[32];
+        uint32_t want_n = oracle_search(queries[qi].terms,
+                                        queries[qi].n_terms, 10, want);
+        pidx_hit got[16];
+        uint32_t got_n = 0;
+        CHECK(pidx_search(r, s, queries[qi].q, 10, got, &got_n) == PIDX_OK,
+              "merged search");
+        CHECK(got_n == want_n, "merged hit count vs oracle");
+        uint32_t m = got_n < want_n ? got_n : want_n;
+        for (uint32_t i = 0; i < m; i++) {
+            CHECK(got[i].docid == want[i].docid, "merged topk docid");
+            CHECK(fabs((double)got[i].score - want[i].score) < 1e-3,
+                  "merged topk score");
+        }
+        const pidx_query_metrics_t *mx = pidx_scratch_metrics(s);
+        CHECK(mx->terms_resolved >= 1, "metrics terms");
+        if (want_n > 0) {
+            CHECK(mx->blocks_decoded >= 1, "metrics decoded");
+            CHECK(mx->docs_scored >= 1, "metrics scored");
+            CHECK(mx->postings_decoded >= mx->blocks_decoded,
+                  "metrics postings>=blocks");
+        }
+    }
+    /* doc store spot check across a segment boundary */
+    if (docs > per + 2) {
+        const char *po = NULL;
+        uint32_t plen = 0;
+        CHECK(pidx_doc(r, (uint32_t)(per + 1), &po, &plen, NULL, NULL,
+                       NULL) == PIDX_OK,
+              "merged doc across boundary");
+        CHECK(plen == strlen(doc_paths[per + 1]) &&
+                  memcmp(po, doc_paths[per + 1], plen) == 0,
+              "merged path across boundary");
+    }
+    pidx_scratch_free(s);
+    pidx_close(r);
+    remove(merged);
+}
+
 int main(int argc, char **argv) {
     uint64_t seed = 1;
     if (argc > 1)
         seed = strtoull(argv[1], NULL, 10);
     run_seed(seed, 120);
     run_seed(seed + 1000, 30);
+    run_seed_segmented(seed + 5000, 120, 3);
+    run_seed_segmented(seed + 6000, 30, 4);
     test_graph(seed + 2000);
     test_corruption();
     if (failures) {

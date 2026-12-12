@@ -42,6 +42,16 @@ typedef struct pidx_scratch pidx_scratch;
 /* ------------------------------------------------------------------ */
 
 pidx_builder *pidx_builder_new(uint32_t flags);
+/* Segment builder: docids start at `docid_base`. Segments are merge
+ * inputs for pidx_merge(), not standalone queryable snapshots (their
+ * DOCS are segment-local while postings carry global docids). */
+pidx_builder *pidx_builder_new2(uint32_t flags, uint32_t docid_base);
+/* Merge segment files (built with docid_base ranges partitioning
+ * [0,total_docs)) into one queryable snapshot at `out_path`.
+ * Block score bounds are recomputed against the merged corpus
+ * statistics. Segments may be built concurrently by the caller. */
+int pidx_merge(const char *const *segment_paths, uint32_t n_segments,
+               const char *out_path);
 /* Tokenize `text` (NUL-terminated not required; `text_len` bytes),
  * index it as the next docid. `path` and `payload` are stored verbatim
  * in the doc store. Line numbers recorded for postings are the 1-based
@@ -64,6 +74,7 @@ pidx_reader *pidx_open(const char *path, uint32_t flags, int *err);
 void pidx_close(pidx_reader *r);
 
 uint64_t pidx_doc_count(const pidx_reader *r);
+uint64_t pidx_docid_base(const pidx_reader *r);
 uint64_t pidx_term_count(const pidx_reader *r);
 double pidx_avg_doc_len(const pidx_reader *r);
 
@@ -81,6 +92,22 @@ typedef struct {
     uint32_t docid;
     float score;
 } pidx_hit;
+
+/* Per-query counters (auto-bench style required metadata): every
+ * number is over one pidx_search call on this scratch. */
+typedef struct {
+    uint64_t terms_resolved;
+    uint64_t blocks_seen;
+    uint64_t blocks_skipped;  /* header-only skips, never decoded */
+    uint64_t blocks_decoded;
+    uint64_t postings_decoded;
+    uint64_t docs_scored;
+    uint64_t suffix_terms_built; /* lazy suffix arrays built by this query */
+} pidx_query_metrics_t;
+
+/* Metrics of the most recent search on this scratch (zeroed at new). */
+const pidx_query_metrics_t *pidx_scratch_metrics(const pidx_scratch *s);
+void pidx_scratch_reset_metrics(pidx_scratch *s);
 
 /* Tokenize `query` with the same views as indexing, AND its terms, and
  * return up to `k` hits in scratch-owned `out` (caller provides storage
