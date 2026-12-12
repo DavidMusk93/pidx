@@ -1,0 +1,5 @@
+build/
+build-filc/
+dist/
+*.pidx
+*.pgr

@@ -1,0 +1,53 @@
+# pidx wire format v1
+
+One immutable file per snapshot. All integers little-endian. Sections
+are 8-byte aligned; a directory after the last section lists them;
+a CRC32C (Castagnoli, reflected) trailer covers everything before it.
+
+```text
++--------------------------------------------------------------+
+| header (64 B)                                                |
++--------------------------------------------------------------+
+| STRN  strings blob (paths + payloads, DOCS offsets into it)  |
++--------------------------------------------------------------+
+| DOCS  20 B/doc: path_off path_len token_len payload_off      |
+|       payload_len (all u32)                                  |
++--------------------------------------------------------------+
+| POST  per-term posting blocks (terms in sorted order)        |
++--------------------------------------------------------------+
+| TERM  front-coded term blocks of 32                          |
++--------------------------------------------------------------+
+| directory: 24 B/section {fourcc, offset u64, len u64, u32}   |
++--------------------------------------------------------------+
+| CRC32C trailer (u32)                                         |
++--------------------------------------------------------------+
+```
+
+Header (64 B): magic `PIDX`, version u8=1, flags u8 (builder
+tokenization flags), section_count u16, header_len u32 (=64),
+total_len u64 (bytes before trailer), dir_offset u64,
+field_a = doc_count, field_b = term_count, field_c = total_tokens,
+reserved.
+
+TERM blocks: `u32 first_len, first term bytes, u32 n`, then n entries
+`u8 shared_prefix, u8 suffix_len, suffix bytes, u32 df,
+u32 post_off, u32 post_len`, front-coded against the previous term in
+the block. The reader builds a block directory at open (offsets +
+first-term slices) and binary-searches it; lookup decodes at most one
+32-term block.
+
+POST blocks (≤128 postings): header 20 B = `f32 block_max_norm,
+u32 n, u32 payload_len, u32 first_docid, u32 last_docid`, then
+payload entries: `varint docid_delta, varint tf, varint n_pos,
+varint line (first absolute, then deltas) × n_pos`.
+`block_max_norm` is the maximum BM25 tf-normalization
+`tf·(k1+1)/(tf + k1·(1−b + b·dl/avg))` over the block, computed at
+build time with true document lengths. Query upper bound for any doc
+in the block is `idf · block_max_norm` — valid for every doc in the
+block regardless of length, which is what makes header-only skipping
+sound. (Using max-tf with the candidate's length instead is *not* a
+bound: a shorter doc with the same tf scores higher. The dst suite's
+brute-force oracle caught exactly this in an earlier iteration.)
+
+pgraph files share the header/directory/CRC conventions with magic
+`PGRH` (see `docs/graph.md`).

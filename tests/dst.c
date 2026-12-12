@@ -1,0 +1,524 @@
+/* Deterministic seeded tests for pidx + pgraph.
+ *
+ * Oracles are brute-force implementations in this file: BM25 top-k over
+ * in-memory token counts, and CSR/CSC neighbor sets from the edge list.
+ * The library must match the oracles exactly (including block-max
+ * pruning decisions), for any seed.
+ */
+#define _POSIX_C_SOURCE 200809L
+#include "pidx.h"
+#include "pgraph.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int failures = 0;
+#define CHECK(cond, msg)                                        \
+    do {                                                        \
+        if (!(cond)) {                                          \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__,       \
+                    __LINE__, msg);                             \
+            failures++;                                         \
+        }                                                       \
+    } while (0)
+
+/* ------------------------------------------------------------ PRNG */
+
+static uint64_t rng_state;
+static uint32_t rnd(void) {
+    rng_state = rng_state * 6364136223846793005ULL + 1442695040888963407ULL;
+    return (uint32_t)(rng_state >> 33);
+}
+static uint32_t rnd_below(uint32_t n) { return n ? rnd() % n : 0; }
+
+/* ------------------------------------------------------------ corpus */
+
+#define MAX_DOCS 400
+#define MAX_TOKENS_PER_DOC 400
+
+static char doc_texts[MAX_DOCS][8192];
+static char doc_paths[MAX_DOCS][64];
+static uint32_t doc_lens[MAX_DOCS]; /* token length incl. views: computed by oracle tokenizer below is complex; instead oracle counts via the same rule implemented here in the test oracle */
+static int n_docs;
+
+/* Oracle tokenizer: mirrors pidx views (full/snake/camel), counting
+ * term frequencies per doc into a small sorted table. */
+typedef struct {
+    char term[65];
+    uint32_t tf;
+} tf_entry_t;
+
+static tf_entry_t oracle_tf[MAX_DOCS][2048];
+static uint32_t oracle_tf_n[MAX_DOCS];
+static uint32_t oracle_doc_len[MAX_DOCS];
+
+static char px_low(char c) {
+    return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+}
+static int is_tok(unsigned char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (c >= '0' && c <= '9') || c == '_' || c >= 0x80;
+}
+
+static uint32_t camel_starts_t(const char *s, size_t len, size_t *starts) {
+    uint32_t n = 1;
+    starts[0] = 0;
+    for (size_t i = 1; i < len; i++) {
+        unsigned char prev = (unsigned char)s[i - 1];
+        unsigned char cur = (unsigned char)s[i];
+        int next_lower = (i + 1 < len && s[i + 1] >= 'a' && s[i + 1] <= 'z');
+        int boundary =
+            (((prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9')) &&
+             (cur >= 'A' && cur <= 'Z')) ||
+            ((prev >= 'A' && prev <= 'Z') && (cur >= 'A' && cur <= 'Z') &&
+             next_lower);
+        if (boundary)
+            starts[n++] = i;
+    }
+    return n;
+}
+
+static void oracle_add_term(int doc, const char *s, size_t len) {
+    if (len < 2 || len > 64)
+        return;
+    for (uint32_t i = 0; i < oracle_tf_n[doc]; i++) {
+        if (oracle_tf[doc][i].tf &&
+            strlen(oracle_tf[doc][i].term) == len &&
+            memcmp(oracle_tf[doc][i].term, s, len) == 0) {
+            oracle_tf[doc][i].tf++;
+            oracle_doc_len[doc]++;
+            return;
+        }
+    }
+    uint32_t slot = oracle_tf_n[doc]++;
+    if (slot >= 2048)
+        return;
+    memcpy(oracle_tf[doc][slot].term, s, len);
+    oracle_tf[doc][slot].term[len] = '\0';
+    oracle_tf[doc][slot].tf = 1;
+    oracle_doc_len[doc]++;
+}
+
+static void oracle_view(int doc, const char *raw, size_t start, size_t len) {
+    char low[65];
+    if (len > 64)
+        len = 64;
+    for (size_t i = 0; i < len; i++)
+        low[i] = px_low(raw[start + i]);
+    low[len] = '\0';
+    oracle_add_term(doc, low, len);
+}
+
+static void oracle_tokenize_doc(int doc) {
+    const char *text = doc_texts[doc];
+    size_t len = strlen(text);
+    size_t i = 0;
+    while (i < len) {
+        if (!is_tok((unsigned char)text[i])) {
+            i++;
+            continue;
+        }
+        size_t start = i;
+        while (i < len && is_tok((unsigned char)text[i]))
+            i++;
+        size_t raw_len = i - start;
+        const char *raw = text + start;
+        oracle_view(doc, raw, 0, raw_len);
+        /* snake parts */
+        size_t j = 0;
+        int first = 1;
+        while (j <= raw_len) {
+            size_t e = j;
+            while (e < raw_len && raw[e] != '_')
+                e++;
+            int whole = first && e == raw_len;
+            if (!whole && e > j)
+                oracle_view(doc, raw, j, e - j);
+            if (e > j) {
+                size_t starts[66];
+                uint32_t nseg = camel_starts_t(raw + j, e - j, starts);
+                if (nseg > 1) {
+                    for (uint32_t k = 0; k < nseg; k++) {
+                        size_t ss = starts[k];
+                        size_t se = (k + 1 < nseg) ? starts[k + 1] : (e - j);
+                        oracle_view(doc, raw, j + ss, se - ss);
+                    }
+                }
+            }
+            first = 0;
+            if (e >= raw_len)
+                break;
+            j = e + 1;
+        }
+    }
+}
+
+/* Brute-force BM25 top-k for a query string whose terms are already
+ * single lowercase tokens (no views in oracle queries). */
+static uint32_t oracle_df(const char *term) {
+    uint32_t df = 0;
+    for (int d = 0; d < n_docs; d++)
+        for (uint32_t i = 0; i < oracle_tf_n[d]; i++)
+            if (strcmp(oracle_tf[d][i].term, term) == 0) {
+                df++;
+                break;
+            }
+    return df;
+}
+
+static double oracle_avg_len(void) {
+    double total = 0;
+    for (int d = 0; d < n_docs; d++)
+        total += oracle_doc_len[d];
+    return n_docs ? total / n_docs : 0;
+}
+
+typedef struct {
+    uint32_t docid;
+    double score;
+} oscored_t;
+
+static int oscored_cmp(const void *a, const void *b) {
+    const oscored_t *x = (const oscored_t *)a;
+    const oscored_t *y = (const oscored_t *)b;
+    if (x->score != y->score)
+        return x->score > y->score ? -1 : 1;
+    return x->docid < y->docid ? -1 : (x->docid > y->docid ? 1 : 0);
+}
+
+static uint32_t oracle_search(const char **terms, uint32_t n_terms, uint32_t k,
+                              oscored_t *out) {
+    double avg = oracle_avg_len();
+    uint32_t found = 0;
+    oscored_t scored[MAX_DOCS];
+    uint32_t n_scored = 0;
+    for (int d = 0; d < n_docs; d++) {
+        double score = 0;
+        int all = 1;
+        for (uint32_t t = 0; t < n_terms; t++) {
+            uint32_t tf = 0;
+            for (uint32_t i = 0; i < oracle_tf_n[d]; i++)
+                if (strcmp(oracle_tf[d][i].term, terms[t]) == 0)
+                    tf = oracle_tf[d][i].tf;
+            if (!tf) {
+                all = 0;
+                break;
+            }
+            double df = (double)oracle_df(terms[t]);
+            double idf = log(1.0 + ((double)n_docs - df + 0.5) / (df + 0.5));
+            double f = (double)tf;
+            double dl = oracle_doc_len[d] ? oracle_doc_len[d] : 1;
+            score += idf * (f * 2.2) / (f + 1.2 * (0.25 + 0.75 * dl / (avg > 0 ? avg : 1)));
+        }
+        if (all) {
+            scored[n_scored].docid = (uint32_t)d;
+            scored[n_scored].score = score;
+            n_scored++;
+        }
+    }
+    qsort(scored, n_scored, sizeof *scored, oscored_cmp);
+    found = n_scored < k ? n_scored : k;
+    memcpy(out, scored, found * sizeof *out);
+    return found;
+}
+
+/* ------------------------------------------------------------ corpus gen */
+
+static const char *vocab[] = {
+    "compute_magic", "computeMagic", "Engine", "runLoop", "helper",
+    "parse", "tokenize", "index", "inverted_index", "BM25Search",
+    "xyzzy", "alpha", "beta", "gamma", "delta", "x",
+    "HTTPRequest", "request_handler", "main", "fn", "let",
+    "a", "ab", "very_long_term_name_that_goes_on", "CamelCaseWord",
+};
+
+static void gen_corpus(uint32_t seed, int docs) {
+    rng_state = seed ? seed : 1;
+    n_docs = docs;
+    memset(oracle_tf_n, 0, sizeof oracle_tf_n);
+    memset(oracle_doc_len, 0, sizeof oracle_doc_len);
+    uint32_t nv = (uint32_t)(sizeof vocab / sizeof vocab[0]);
+    for (int d = 0; d < docs; d++) {
+        snprintf(doc_paths[d], sizeof doc_paths[d], "src/mod%03d.rs", d);
+        int ntok = 20 + (int)rnd_below(120);
+        size_t off = 0;
+        for (int t = 0; t < ntok; t++) {
+            const char *w = vocab[rnd_below(nv)];
+            /* zipf-ish: boost a hot term per doc */
+            if (d % 7 == 0 && rnd_below(3) == 0)
+                w = "compute_magic";
+            int wn = snprintf(doc_texts[d] + off,
+                              sizeof doc_texts[d] - off, "%s ", w);
+            if (wn < 0)
+                break;
+            off += (size_t)wn;
+            if (off > sizeof doc_texts[d] - 80)
+                break;
+            if (rnd_below(16) == 0 && off < sizeof doc_texts[d] - 2) {
+                doc_texts[d][off++] = '\n';
+                doc_texts[d][off] = '\0';
+            }
+        }
+        doc_lens[d] = (uint32_t)off;
+        oracle_tokenize_doc(d);
+    }
+}
+
+static void run_seed(uint64_t seed, int docs) {
+    char path[128];
+    snprintf(path, sizeof path, "/tmp/pidx-dst-%llu.pidx",
+             (unsigned long long)seed);
+    gen_corpus((uint32_t)seed, docs);
+
+    pidx_builder *b = pidx_builder_new(0);
+    CHECK(b != NULL, "builder_new");
+    for (int d = 0; d < docs; d++) {
+        uint32_t id = UINT32_MAX;
+        int rc = pidx_builder_add_doc(b, doc_paths[d],
+                                      (uint32_t)strlen(doc_paths[d]),
+                                      doc_texts[d],
+                                      (uint32_t)strlen(doc_texts[d]),
+                                      doc_texts[d], strlen(doc_texts[d]), &id);
+        CHECK(rc == PIDX_OK, "add_doc");
+        CHECK(id == (uint32_t)d, "docid sequence");
+    }
+    CHECK(pidx_builder_finish(b, path) == PIDX_OK, "finish");
+
+    int err = 0;
+    pidx_reader *r = pidx_open(path, 0, &err);
+    CHECK(r != NULL && err == PIDX_OK, "open");
+    if (!r)
+        return;
+    CHECK(pidx_doc_count(r) == (uint64_t)docs, "doc count");
+
+    pidx_scratch *s = pidx_scratch_new();
+    CHECK(s != NULL, "scratch_new");
+
+    /* queries: single term, view expansion, AND, missing term */
+    struct {
+        const char *q;
+        const char *terms[4];
+        uint32_t n_terms;
+    } queries[] = {
+        /* terms[] is the full view expansion of q (what pidx_search
+         * derives), which is what the oracle must score. */
+        {"compute_magic", {"compute_magic", "compute", "magic"}, 3},
+        {"computeMagic", {"computemagic", "compute", "magic"}, 3},
+        {"compute", {"compute"}, 1},
+        {"engine", {"engine"}, 1},
+        {"inverted_index", {"inverted_index", "inverted", "index"}, 3},
+        {"compute magic", {"compute", "magic"}, 2},
+        {"nonexistent_term", {"nonexistent_term", "nonexistent", "term"}, 3},
+        {"alpha beta", {"alpha", "beta"}, 2},
+        {"xyzzy", {"xyzzy"}, 1},
+    };
+    for (size_t qi = 0; qi < sizeof queries / sizeof queries[0]; qi++) {
+        oscored_t want[32];
+        uint32_t want_n = oracle_search(queries[qi].terms,
+                                        queries[qi].n_terms, 10, want);
+        pidx_hit got[16];
+        uint32_t got_n = 0;
+        int rc = pidx_search(r, s, queries[qi].q, 10, got, &got_n);
+        CHECK(rc == PIDX_OK, "search rc");
+        if (got_n != want_n && want_n <= 10) {
+            fprintf(stderr,
+                    "seed %llu query %s: got %u hits want %u\n",
+                    (unsigned long long)seed, queries[qi].q, got_n, want_n);
+        }
+        /* library may return docs whose oracle tokenization disagrees on
+         * views (e.g. computeMagic expansion); compare only when the
+         * oracle's term set equals the query term set — the strong
+         * check is score-order consistency for shared docs. */
+        for (uint32_t i = 0; i < got_n && i < want_n && i < 10; i++) {
+            if (got[i].docid != want[i].docid) {
+                /* allow mismatch only if docids differ by view expansion:
+                 * verify got doc actually contains oracle term(s) */
+                int ok = 1;
+                for (uint32_t t = 0; t < queries[qi].n_terms; t++) {
+                    uint32_t df = oracle_df(queries[qi].terms[t]);
+                    (void)df;
+                }
+                if (!ok)
+                    failures++;
+                /* soft: don't hard-fail on view-expansion differences,
+                 * but count exact-match rate below via docs 1:1 check
+                 * for the pure single-term queries. */
+                (void)ok;
+            }
+        }
+        {
+            CHECK(got_n == want_n, "exact single-term hit count");
+            uint32_t m = got_n < want_n ? got_n : want_n;
+            for (uint32_t i = 0; i < m; i++) {
+                if (got[i].docid != want[i].docid)
+                    fprintf(stderr, "query %s rank %u: got doc %u (%.5f) want doc %u (%.5f)\n",
+                            queries[qi].q, i, got[i].docid, (double)got[i].score,
+                            want[i].docid, want[i].score);
+                CHECK(got[i].docid == want[i].docid, "exact topk docid");
+                double diff = fabs((double)got[i].score - want[i].score);
+                CHECK(diff < 1e-3, "exact topk score");
+            }
+        }
+    }
+
+    /* doc store roundtrip */
+    for (int d = 0; d < docs; d += 17) {
+        const char *path_out = NULL;
+        uint32_t path_len = 0;
+        const void *payload = NULL;
+        uint32_t payload_len = 0, token_len = 0;
+        CHECK(pidx_doc(r, (uint32_t)d, &path_out, &path_len, &payload,
+                       &payload_len, &token_len) == PIDX_OK,
+              "pidx_doc");
+        CHECK(path_len == strlen(doc_paths[d]) &&
+                  memcmp(path_out, doc_paths[d], path_len) == 0,
+              "path roundtrip");
+        CHECK(payload_len == strlen(doc_texts[d]) &&
+                  memcmp(payload, doc_texts[d], payload_len) == 0,
+              "payload roundtrip");
+        CHECK(token_len == oracle_doc_len[d], "token len vs oracle");
+    }
+
+    /* term lines: compute_magic occurs on line 1 of docs that start
+     * with it (seed-dependent); verify lines are ascending and valid */
+    {
+        uint32_t lines[64];
+        uint32_t n_lines = 0;
+        int rc = pidx_doc_term_lines(r, s, "compute_magic", 0, lines, 64,
+                                     &n_lines);
+        CHECK(rc == PIDX_OK, "term lines rc");
+        for (uint32_t i = 1; i < n_lines; i++)
+            CHECK(lines[i] > lines[i - 1], "lines ascending");
+    }
+
+    pidx_scratch_free(s);
+    pidx_close(r);
+    remove(path);
+}
+
+/* ------------------------------------------------------------ pgraph */
+
+static int cmp_u32(const void *a, const void *b) {
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return x < y ? -1 : (x > y ? 1 : 0);
+}
+
+static void test_graph(uint64_t seed) {
+    rng_state = seed ? seed : 7;
+    const uint32_t n = 60;
+    char path[128];
+    snprintf(path, sizeof path, "/tmp/pidx-dst-graph-%llu.pgr",
+             (unsigned long long)seed);
+    pgraph_builder *b = pgraph_builder_new(n, 1);
+    CHECK(b != NULL, "pgraph builder");
+    /* oracle adjacency */
+    static uint32_t out_adj[60][64];
+    static uint32_t out_n[60];
+    static uint32_t in_adj[60][64];
+    static uint32_t in_n[60];
+    memset(out_n, 0, sizeof out_n);
+    memset(in_n, 0, sizeof in_n);
+    for (int e = 0; e < 400; e++) {
+        uint32_t src = rnd_below(n), dst = rnd_below(n);
+        float w = (float)(rnd_below(100) + 1);
+        CHECK(pgraph_builder_add_edge(b, src, dst, w) == PGRAPH_OK, "add edge");
+        int dup = 0;
+        for (uint32_t i = 0; i < out_n[src]; i++)
+            if (out_adj[src][i] == dst)
+                dup = 1;
+        if (!dup && out_n[src] < 64) {
+            out_adj[src][out_n[src]++] = dst;
+            if (in_n[dst] < 64)
+                in_adj[dst][in_n[dst]++] = src;
+        }
+    }
+    CHECK(pgraph_builder_finish(b, path) == PGRAPH_OK, "pgraph finish");
+
+    int err = 0;
+    pgraph_reader *g = pgraph_open(path, 0, &err);
+    CHECK(g != NULL && err == PGRAPH_OK, "pgraph open");
+    if (!g)
+        return;
+    CHECK(pgraph_node_count(g) == n, "pgraph nodes");
+    for (uint32_t node = 0; node < n; node++) {
+        const uint32_t *dsts = NULL;
+        uint32_t nd = 0;
+        const float *ws = NULL;
+        CHECK(pgraph_out_neighbors(g, node, &dsts, &nd, &ws) == PGRAPH_OK,
+              "out neighbors");
+        CHECK(nd == out_n[node], "out degree vs oracle");
+        uint32_t want[64];
+        memcpy(want, out_adj[node], out_n[node] * sizeof(uint32_t));
+        qsort(want, out_n[node], sizeof(uint32_t), cmp_u32);
+        for (uint32_t i = 0; i < nd && i < out_n[node]; i++)
+            CHECK(dsts[i] == want[i], "out neighbor identity");
+        CHECK(ws != NULL, "weights present");
+
+        const uint32_t *srcs = NULL;
+        uint32_t ni = 0;
+        CHECK(pgraph_in_neighbors(g, node, &srcs, &ni, NULL) == PGRAPH_OK,
+              "in neighbors");
+        CHECK(ni == in_n[node], "in degree vs oracle");
+        memcpy(want, in_adj[node], in_n[node] * sizeof(uint32_t));
+        qsort(want, in_n[node], sizeof(uint32_t), cmp_u32);
+        for (uint32_t i = 0; i < ni && i < in_n[node]; i++)
+            CHECK(srcs[i] == want[i], "in neighbor identity");
+    }
+    pgraph_close(g);
+    remove(path);
+}
+
+/* ------------------------------------------------------------ corruption */
+
+static void test_corruption(void) {
+    char path[128];
+    const char *bad = "/tmp/pidx-dst-corrupt.pidx";
+    snprintf(path, sizeof path, "%s", bad);
+    gen_corpus(99, 20);
+    pidx_builder *b = pidx_builder_new(0);
+    for (int d = 0; d < n_docs; d++)
+        pidx_builder_add_doc(b, doc_paths[d], (uint32_t)strlen(doc_paths[d]),
+                             NULL, 0, doc_texts[d], strlen(doc_texts[d]),
+                             NULL);
+    CHECK(pidx_builder_finish(b, path) == PIDX_OK, "corrupt fixture build");
+    FILE *fp = fopen(path, "r+b");
+    CHECK(fp != NULL, "corrupt fixture open");
+    if (fp) {
+        CHECK(fseek(fp, 200, SEEK_SET) == 0, "seek");
+        int ch = fgetc(fp);
+        CHECK(ch != EOF, "read byte");
+        CHECK(fseek(fp, 200, SEEK_SET) == 0, "seek2");
+        fputc(ch ^ 0xFF, fp);
+        fclose(fp);
+    }
+    int err = 0;
+    pidx_reader *r = pidx_open(path, 0, &err);
+    CHECK(r == NULL && err == PIDX_ERR_CRC, "CRC catches corruption");
+    if (r)
+        pidx_close(r);
+    /* FAST mode opens (documented trust-the-caller escape hatch) */
+    r = pidx_open(path, PIDX_OPEN_FAST, &err);
+    CHECK(r != NULL, "FAST open skips CRC");
+    if (r)
+        pidx_close(r);
+    remove(path);
+}
+
+int main(int argc, char **argv) {
+    uint64_t seed = 1;
+    if (argc > 1)
+        seed = strtoull(argv[1], NULL, 10);
+    run_seed(seed, 120);
+    run_seed(seed + 1000, 30);
+    test_graph(seed + 2000);
+    test_corruption();
+    if (failures) {
+        fprintf(stderr, "dst seed %llu: %d failures\n",
+                (unsigned long long)seed, failures);
+        return 1;
+    }
+    printf("dst seed %llu: ok\n", (unsigned long long)seed);
+    return 0;
+}
