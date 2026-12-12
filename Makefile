@@ -56,7 +56,7 @@ build/pidx-bench: bench/bench.c build/libpidx.a
 # Release bundle (fidx-style): header + static/shared libs built with
 # Zig's bundled Clang/LLVM (zig cc), no host toolchain required.
 release:
-	@mkdir -p dist/pidx-v0.2.0-linux-x86_64/include dist/pidx-v0.2.0-linux-x86_64/lib
+	@mkdir -p build dist/pidx-v0.2.0-linux-x86_64/include dist/pidx-v0.2.0-linux-x86_64/lib
 	$(ZIG) cc -O3 -std=c11 -pthread -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 \
 		-fPIC $(INC) -c src/common.c -o build/common.zig.o
 	$(ZIG) cc -O3 -std=c11 -pthread -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 \
@@ -68,7 +68,7 @@ release:
 	$(ZIG) cc -shared build/common.zig.o build/pidx.zig.o build/pgraph.zig.o -o dist/pidx-v0.2.0-linux-x86_64/lib/libpidx.so
 	cp include/pidx.h include/pgraph.h dist/pidx-v0.2.0-linux-x86_64/include/
 	cp src/common.c src/pidx.c src/pgraph.c dist/pidx-v0.2.0-linux-x86_64/ 2>/dev/null || true
-	tar -czf dist/pidx-v0.2.0-linux-x86_64.tar.gz -C dist pidx-v0.1.0-linux-x86_64
+	tar -czf dist/pidx-v0.2.0-linux-x86_64.tar.gz -C dist pidx-v0.2.0-linux-x86_64
 	@echo "release: dist/pidx-v0.2.0-linux-x86_64.tar.gz"
 
 clean:

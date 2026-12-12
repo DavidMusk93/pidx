@@ -1,36 +1,46 @@
-# Benchmark (2026-12-12, v0.1.0)
+# Benchmark (receipt-rendered)
 
-Host: Intel Xeon E5-2697 v2 @ 2.70 GHz, Linux x86_64, gcc 12.2 `-O3`
-(FIL-C used for correctness only; Zig LLVM-built artifacts pass the
-same dst suite). Corpus: synthetic, seeded (`bench/bench.c`),
-20,000 docs / 69 MB of identifier-like tokens with Zipf-skewed picks
-over a 4,096-term vocabulary with snake/camel mix.
+Source of truth: `docs/reports/benchmark-receipt.json`
+(schema `pidx-bench-receipt.v1`, git rev `066e654`, gcc 12.2.0 `-O3`,
+Intel Xeon E5-2697 v2 @ 2.70 GHz, corpus seed 20261212,
+FNV-1a64 `0xefe368749fe9d6d9`, 20,000 docs / 69 MB, Zipf exponent 2.0).
+This page is rendered from the receipt; it never recomputes metrics.
+Protocol: 3 rounds × 200 iterations per query, top-10; stability gate
+relMAD ≤ 0.10 (violations are flagged, not hidden).
 
 | Metric | Value |
 | --- | --- |
-| Build (20k docs, 69 MB) | 16.4 s |
-| Index size | 35.5 MB (~0.51× corpus bytes) |
-| Terms | 1,249 views (vocab 4,096 raw → views collide by design) |
+| Build | 13.67 s (5.05 MB/s), single-threaded |
+| Index size | 35,511,956 bytes (0.514× corpus) |
+| Open (CRC verified, suffix lazy) | 29.1 ms median |
+| Terms / avg doc length | 1,249 views / 663 tokens |
 
-Query latency is top-10, 200 iterations averaged, vs a brute-force
-`strstr` substring scan over all docs (20 iterations). The brute force
-is a floor reference, not a tuned competitor; the honest comparisons
-are the speedups and the saturated-df worst case.
+| Query | p50 µs | p95 µs | Median µs | relMAD | Stable | Brute scan µs | Docs matched | Blocks skip/seen | Docs scored |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `term100` † | 281 | 727 | 384 | 0.135 | **no** | 62,946 | 6,488 | 26/52 | 3,328 |
+| `term_99` | 1,733 | 1,980 | 1,960 | 0.093 | yes | 67,325 | 10,902 | 113/259 | 2,802 |
+| `term_999` | 1,600 | 2,488 | 1,740 | 0.026 | yes | 81,824 | 6,593 | 118/249 | 2,560 |
+| `term_3` (df = all) | 1,478 | 2,215 | 1,501 | 0.013 | yes | 6,409 | 20,000 | 179/265 | 4,352 |
+| `term100 term_99` (AND) | 2,786 | 3,835 | 3,034 | 0.036 | yes | 58,777 | 0 (substring) | 0/312 | 2,200 |
 
-| Query | Docs matched | pidx top-10 | Brute scan | Speedup |
-| --- | --- | --- | --- | --- |
-| `term_99` | 10,902 | 1,678 µs | 60,326 µs | 36× |
-| `term100` | 6,488 | 262 µs | 50,967 µs | 195× |
-| `term_999` | 6,593 | 1,569 µs | 69,092 µs | 44× |
-| `term_3` (df = all docs) | 20,000 | 1,280 µs | 9,397 µs | 7× |
-| `term100 term_99` (AND) | — | 2,166 µs | — | — |
+† relMAD 0.135 exceeds the 0.10 gate on this run: treat the `term100`
+row as indicative only until a stable receipt replaces it.
 
-Reading the table:
+Reading the counters (required metadata, per query):
 
-- Saturated df (`term_3` in every doc) is the documented worst case:
-  block bounds cannot prune when every doc matches and scores cluster,
-  so the win shrinks to avoiding tokenization of the corpus per query.
-- Build time is builder-bound (single-threaded hash + per-doc sort);
-  segment-parallel build is future work, tracked in the README limits.
-- Reproduce: `make bench` (prints the same corpus parameters and
-  timings on your host; absolute numbers will differ).
+- Single-term queries skip blocks header-only (26/52 for `term100`):
+  skipped blocks are never decoded.
+- Multi-term queries in `term_3`/`term_99` show block-bound pruning
+  (179/265, 113/259 skipped) but still decode many blocks for
+  candidate advancement — the known BMW-lite limitation, visible in
+  `blocks_decoded == blocks_seen` on those rows. Closing it (true
+  block skipping in the multi-term path) is frontier item F5/F3 work,
+  gated by the same receipt.
+- Saturated df (`term_3`, every doc matches) remains the worst case:
+  4.3× vs substring scan instead of 35–47× elsewhere.
+- Open latency dropped 97 ms → 29 ms with slice-by-8 CRC32C and the
+  lazy suffix build (no POST scan at open); remaining open cost is
+  dominated by whole-file CRC over 35 MB.
+
+Reproduce: `make bench` (rewrites the receipt; numbers are
+host-bound and must be re-measured, not copied).

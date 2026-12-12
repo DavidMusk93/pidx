@@ -52,7 +52,7 @@ Build from source (gcc or any C11 compiler):
 ```sh
 make test        # deterministic seeded tests vs brute-force oracles
 make test-filc   # same suite under Fil-C (FILCC=path/to/filcc)
-make bench
+make bench        # emits docs/reports/benchmark-receipt.json
 ```
 
 Or use the prebuilt release bundle (Zig LLVM / `zig cc`):
@@ -100,9 +100,13 @@ needs its own `pidx_scratch`. No globals, no background threads.
 | `bench/bench.c` | Synthetic-corpus benchmark (see `docs/benchmark.md`) |
 | `docs/format.md`, `docs/graph.md` | Format spec and the graph-library decision |
 
-Limits (v1): in-memory build (postings held in RAM at build time;
-mmap at query time), docids/terms are u32-addressed per file, strings
-section < 4 GiB, terms ≤ 64 bytes, ≥ 2 bytes. Segmented incremental
-merge is the documented next step, not a silent gap.
+Limits (v1): single-segment build holds postings in RAM; build
+concurrently with `pidx_builder_new2` segments + `pidx_merge` for
+large corpora (segments are merge inputs, not queryable snapshots).
+Docids/terms are u32-addressed per file, strings section < 4 GiB,
+terms ≤ 64 bytes, ≥ 2 bytes. Suffix-max arrays build lazily per term
+on first multi-term query. See `docs/plans/roadmap-industry.md` for
+the metrics-gated frontier (delta segments, impact ordering,
+real-corpus A/B).
 
 License: MIT.
