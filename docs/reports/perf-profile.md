@@ -85,3 +85,14 @@ doc-independent suffix-max bounds (classic block-max WAND):
 **pass +17.68%** vs v0.9.0 (duration 7.70 s -> 6.54 s, pooled p95
 1.51 ms -> 1.31 ms, identical digest). Receipts r5/r6 alongside.
 The digest gate earning its keep is the point of the loop.
+
+## Round 7 (v0.12.0)
+
+Lazy per-doc length array for the scoring loop (no more DOCS-entry
+chases through the mapping per candidate): auto_bench **pass
++8.51%** vs the v0.11.0 baseline (duration 6.79 s -> 6.25 s,
+identical digest). Receipt `auto-bench-receipt-r7.json`.
+A CRC-combine shortcut was attempted and reverted this round:
+the gf(2) combine implementation did not verify against direct
+computation, and the saving (~20 ms/build) did not justify the
+risk — the finish-time whole-file CRC recompute stands.

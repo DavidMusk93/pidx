@@ -61,8 +61,8 @@ Or use the prebuilt release bundle (Zig LLVM / `zig cc`):
 ```sh
 curl -sLO https://github.com/DavidMusk93/pidx/releases/download/v0.1.0/pidx-v0.1.0-linux-x86_64.tar.gz
 tar -xzf pidx-v0.1.0-linux-x86_64.tar.gz
-cc -O3 your_app.c -Ipidx-v0.11.0-linux-x86_64/include \
-   pidx-v0.11.0-linux-x86_64/lib/libpidx.a -lm -pthread
+cc -O3 your_app.c -Ipidx-v0.12.0-linux-x86_64/include \
+   pidx-v0.12.0-linux-x86_64/lib/libpidx.a -lm -pthread
 ```
 
 Query modes (`pidx_search_mode`): `bm25` (view-expansion AND,
