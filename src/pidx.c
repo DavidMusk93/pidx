@@ -1982,7 +1982,9 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
     double theta = -1.0;
     uint32_t seen_count = 0;
     uint64_t all_mask = (n_terms >= 64) ? UINT64_MAX : ((1ULL << n_terms) - 1ULL);
+    uint64_t ta_rounds = 0;
     for (;;) {
+        ta_rounds++;
         int progress = 0;
         for (uint32_t ci = 0; ci < s->n_cursors; ci++) {
             cursor_t *c = &s->cursors[ci];
@@ -2080,7 +2082,9 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
                     c->active ? c->idf * (double)c->block_max_norm : 0.0;
                 threshold += head_bound[ci];
             }
-            if (threshold < theta) {
+            /* Partial-potential scan is O(seen_cap): run it at most
+             * every 256 rounds (stopping later is always safe). */
+            if (threshold < theta && (ta_rounds & 0xFF) == 0) {
                 int can_stop = 1;
                 for (uint32_t si = 0; si < s->seen_cap && can_stop; si++) {
                     seen_entry_t *e = &s->seen[si];

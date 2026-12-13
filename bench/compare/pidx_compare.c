@@ -199,6 +199,7 @@ int main(int argc, char **argv) {
         }
     }
     double build_s = (now_us() - t0) / 1e6;
+    if (getenv("PIDX_DEBUG_PHASES")) fprintf(stderr, "phase: built %.2fs\n", build_s);
     FILE *fp = fopen(index_path, "rb");
     long fsize = 0;
     if (fp) {
@@ -224,6 +225,7 @@ int main(int argc, char **argv) {
     if (!r)
         return 1;
     pidx_scratch *s = pidx_scratch_new();
+    if (getenv("PIDX_DEBUG_PHASES")) fprintf(stderr, "phase: opened\n");
 
     static const char *default_queries[] = {"term_99", "term100", "term_3",
                                             "term_999", "term100 term_99"};
@@ -287,6 +289,7 @@ int main(int argc, char **argv) {
 
     for (int qi = 0; qi < n_queries; qi++) {
         const char *q = queries[qi];
+        if (getenv("PIDX_DEBUG_PHASES")) fprintf(stderr, "phase: query %s\n", q);
         double round_means[ROUNDS];
         uint64_t m_sum[6] = {0};
         uint32_t top10[10];
@@ -345,7 +348,7 @@ int main(int argc, char **argv) {
                 (unsigned long long)m_sum[5],
                 qi + 1 < n_queries ? "," : "");
         tot_blocks_skipped += m_sum[1];
-        tot_blocks_decoded += m_sum[3];
+        tot_blocks_decoded += m_sum[2];
         tot_docs_scored += m_sum[4];
         for (uint32_t h = 0; h < top10_n; h++) {
             uint8_t le[4] = {(uint8_t)top10[h], (uint8_t)(top10[h] >> 8),
