@@ -302,15 +302,17 @@ static void run_seed(uint64_t seed, int docs) {
         const char *terms[4];
         uint32_t n_terms;
     } queries[] = {
-        /* terms[] is the full view expansion of q (what pidx_search
-         * derives), which is what the oracle must score. */
-        {"compute_magic", {"compute_magic", "compute", "magic"}, 3},
-        {"computeMagic", {"computemagic", "compute", "magic"}, 3},
+        /* terms[] is the AND term set pidx_search derives from q. The
+         * query path keeps raw tokens only: index-side snake/camel views
+         * are implied by the full token (docs(full) subset docs(view)),
+         * so scoring them again would double count one occurrence. */
+        {"compute_magic", {"compute_magic"}, 1},
+        {"computeMagic", {"computemagic"}, 1},
         {"compute", {"compute"}, 1},
         {"engine", {"engine"}, 1},
-        {"inverted_index", {"inverted_index", "inverted", "index"}, 3},
+        {"inverted_index", {"inverted_index"}, 1},
         {"compute magic", {"compute", "magic"}, 2},
-        {"nonexistent_term", {"nonexistent_term", "nonexistent", "term"}, 3},
+        {"nonexistent_term", {"nonexistent_term"}, 1},
         {"alpha beta", {"alpha", "beta"}, 2},
         {"xyzzy", {"xyzzy"}, 1},
     };
@@ -557,10 +559,10 @@ static void run_seed_segmented(uint64_t seed, int docs, int n_segments) {
         const char *terms[3];
         uint32_t n_terms;
     } queries[] = {
-        {"compute_magic", {"compute_magic", "compute", "magic"}, 3},
+        {"compute_magic", {"compute_magic"}, 1},
         {"engine", {"engine"}, 1},
         {"compute magic", {"compute", "magic"}, 2},
-        {"inverted_index", {"inverted_index", "inverted", "index"}, 3},
+        {"inverted_index", {"inverted_index"}, 1},
     };
     for (size_t qi = 0; qi < sizeof queries / sizeof queries[0]; qi++) {
         oscored_t want[32];
@@ -799,6 +801,90 @@ static void test_modes_and_deletes(void) {
     remove(tomb);
 }
 
+/* ------------------------------------- query-side view collapse */
+
+/* Query terms are raw tokens only: index-side snake/camel views are
+ * derived from the same occurrence, so docs(token) is a subset of
+ * docs(view) and an AND over views cannot exclude anything the full
+ * token admits. This fixture asserts the matched *set* is unchanged, i.e.
+ * the collapse is a planner change, not a recall change. */
+static void test_view_alias_invariance(void) {
+    const char *path = "/tmp/pidx-dst-alias.pidx";
+    gen_corpus(4242, 120);
+    pidx_builder *b = pidx_builder_new(0);
+    CHECK(b != NULL, "alias builder_new");
+    for (int d = 0; d < n_docs; d++)
+        CHECK(pidx_builder_add_doc(b, doc_paths[d],
+                                   (uint32_t)strlen(doc_paths[d]), NULL, 0,
+                                   doc_texts[d], strlen(doc_texts[d]),
+                                   NULL) == PIDX_OK,
+              "alias add_doc");
+    CHECK(pidx_builder_finish(b, path) == PIDX_OK, "alias finish");
+    int err = 0;
+    pidx_reader *r = pidx_open(path, 0, &err);
+    CHECK(r != NULL, "alias open");
+    if (!r)
+        return;
+    pidx_scratch *s = pidx_scratch_new();
+    CHECK(s != NULL, "alias scratch");
+    if (!s) {
+        pidx_close(r);
+        return;
+    }
+    static const struct {
+        const char *q;
+        const char *views[3];
+        uint32_t n_views;
+    } cases[] = {
+        {"compute_magic", {"compute_magic", "compute", "magic"}, 3},
+        {"computeMagic", {"computemagic", "compute", "magic"}, 3},
+        {"inverted_index", {"inverted_index", "inverted", "index"}, 3},
+        {"compute magic", {"compute", "magic", 0}, 2},
+    };
+    pidx_hit *got = (pidx_hit *)calloc(MAX_DOCS + 8, sizeof *got);
+    int *want = (int *)calloc(MAX_DOCS + 8, sizeof *want);
+    CHECK(got != NULL && want != NULL, "alias scratch arrays");
+    if (got && want) {
+        for (size_t qi = 0; qi < sizeof cases / sizeof cases[0]; qi++) {
+            uint32_t got_n = 0;
+            memset(want, 0, sizeof(int) * (MAX_DOCS + 8));
+            CHECK(pidx_search(r, s, cases[qi].q, MAX_DOCS, got, &got_n) ==
+                      PIDX_OK,
+                  "alias search rc");
+            uint32_t want_n = 0;
+            for (int d = 0; d < n_docs; d++) {
+                int all = 1;
+                for (uint32_t v = 0; v < cases[qi].n_views; v++) {
+                    uint32_t tf = 0;
+                    for (uint32_t i = 0; i < oracle_tf_n[d]; i++)
+                        if (strcmp(oracle_tf[d][i].term,
+                                   cases[qi].views[v]) == 0)
+                            tf = oracle_tf[d][i].tf;
+                    if (!tf) {
+                        all = 0;
+                        break;
+                    }
+                }
+                if (all) {
+                    want[d] = 1;
+                    want_n++;
+                }
+            }
+            CHECK(got_n == want_n, "alias matched set size");
+            char msg[128];
+            snprintf(msg, sizeof msg, "alias matched set membership: %s",
+                     cases[qi].q);
+            for (uint32_t h = 0; h < got_n; h++)
+                CHECK(got[h].docid < MAX_DOCS && want[got[h].docid], msg);
+        }
+    }
+    free(got);
+    free(want);
+    pidx_scratch_free(s);
+    pidx_close(r);
+    remove(path);
+}
+
 /* ------------------------------------------- wide-df prune regime */
 
 /* The seeded corpora above top out at 400 docs, i.e. a saturated term
@@ -993,6 +1079,7 @@ int main(int argc, char **argv) {
     test_graph(seed + 2000);
     test_modes_and_deletes();
     test_corruption();
+    test_view_alias_invariance();
     test_wide_df_prune();
     if (failures) {
         fprintf(stderr, "dst seed %llu: %d failures\n",

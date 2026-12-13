@@ -62,6 +62,13 @@ sound. (Using max-tf with the candidate's length instead is *not* a
 bound: a shorter doc with the same tf scores higher. The dst suite's
 brute-force oracle caught exactly this in an earlier iteration.)
 
+Query semantics: the reader resolves a query to raw tokens (lowercased,
+de-duplicated, PX_TERM_MIN..PX_TERM_MAX). Index-side snake/camel views are
+not re-required at query time: for a token t and any of its views v,
+docs(t) is a subset of docs(v), so an AND over raw tokens already implies
+every view constraint, and scoring the views again would count one
+occurrence more than once (v0.23.0).
+
 Inline postings: terms with df <= 4 keep their postings in POST
 as a compact varint stream (`docid_delta, tf, nocc`, then
 `nocc x (seq_delta, line_delta)`) with no block header and no

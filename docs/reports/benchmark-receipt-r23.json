@@ -1,0 +1,18 @@
+{
+  "schema": "pidx-bench-receipt.v1",
+  "candidate": {"name": "pidx", "git_rev": "c7f9063", "compiler": "12.2.0"},
+  "environment": {"cpu": "Intel(R) Xeon(R) CPU E5-2697 v2 @ 2.70GHz", "os": "linux-x86_64"},
+  "corpus": {"seed": 20261212, "docs": 20000, "bytes": 69029413, "fnv1a64": "0xefe368749fe9d6d9", "vocab": 4096, "zipf_exponent": 2.0},
+  "build": {"seconds": 5.229, "mb_per_s": 13.20, "index_bytes": 31104524, "ratio": 0.4506},
+  "open": {"median_us": 22.9, "rounds": 5, "crc_verified": true, "suffix_lazy": true},
+  "index": {"terms": 1249, "avg_doc_len": 663.01},
+  "protocol": {"rounds": 3, "iters_per_round": 200, "topk": 10, "stability_gate_rel_mad_max": 0.10},
+  "queries": [
+    {"query": "term100", "p50_us": 38.66, "p95_us": 52.44, "p99_us": 83.09, "median_us": 42.23, "rel_mad": 0.0060, "stable": true, "hits": 10, "brute_scan_us": 52185.74, "docs_matched_brute": 6488, "oracle": {"match": true, "reference_us": 472.62, "reference_docs_scored": 6561}, "metrics_per_query": {"terms_resolved": 1, "blocks_seen": 103, "blocks_skipped": 71, "blocks_decoded": 32, "postings_decoded": 2048, "docs_scored": 2048, "suffix_terms_built_total": 0}},
+    {"query": "term100 term_99", "p50_us": 383.87, "p95_us": 452.79, "p99_us": 599.43, "median_us": 398.17, "rel_mad": 0.0099, "stable": true, "hits": 10, "brute_scan_us": 56873.05, "docs_matched_brute": 0, "oracle": {"match": true, "reference_us": 371.19, "reference_docs_scored": 2209}, "metrics_per_query": {"terms_resolved": 2, "blocks_seen": 206, "blocks_skipped": 0, "blocks_decoded": 205, "postings_decoded": 13120, "docs_scored": 2200, "suffix_terms_built_total": 2}},
+    {"query": "term_3", "p50_us": 77.00, "p95_us": 194.21, "p99_us": 698.59, "median_us": 53.14, "rel_mad": 0.0143, "stable": true, "hits": 10, "brute_scan_us": 3876.17, "docs_matched_brute": 20000, "oracle": {"match": true, "reference_us": 1070.76, "reference_docs_scored": 15550}, "metrics_per_query": {"terms_resolved": 1, "blocks_seen": 243, "blocks_skipped": 202, "blocks_decoded": 41, "postings_decoded": 2624, "docs_scored": 2624, "suffix_terms_built_total": 0}},
+    {"query": "term_99", "p50_us": 34.88, "p95_us": 49.27, "p99_us": 72.53, "median_us": 36.67, "rel_mad": 0.0023, "stable": true, "hits": 10, "brute_scan_us": 57548.85, "docs_matched_brute": 10902, "oracle": {"match": true, "reference_us": 453.48, "reference_docs_scored": 6595}, "metrics_per_query": {"terms_resolved": 1, "blocks_seen": 104, "blocks_skipped": 76, "blocks_decoded": 28, "postings_decoded": 1792, "docs_scored": 1792, "suffix_terms_built_total": 0}},
+    {"query": "term_999", "p50_us": 32.15, "p95_us": 45.73, "p99_us": 62.79, "median_us": 34.57, "rel_mad": 0.0036, "stable": true, "hits": 10, "brute_scan_us": 68821.10, "docs_matched_brute": 6593, "oracle": {"match": true, "reference_us": 542.68, "reference_docs_scored": 6593}, "metrics_per_query": {"terms_resolved": 1, "blocks_seen": 104, "blocks_skipped": 77, "blocks_decoded": 27, "postings_decoded": 1728, "docs_scored": 1728, "suffix_terms_built_total": 0}}
+  ],
+  "oracle_gate": {"reference_scan": "pidx_search_reference", "compared": "topk_docid_and_float_score", "all_match": true}
+}

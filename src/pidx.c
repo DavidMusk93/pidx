@@ -2072,14 +2072,18 @@ static int hit_worse(const pidx_hit *a, const pidx_hit *b) {
     return a->docid > b->docid;
 }
 
-/* Tokenize `query` into view-expanded, lowercased, de-duplicated AND
- * terms stored NUL-terminated in the scratch terms buffer. Returns 0 on
- * success (*n_terms_out may be 0 when nothing survives) or a pidx
- * error when the buffer cannot grow. */
+/* Tokenize `query` into lowercased, de-duplicated AND terms.
+ *
+ * Only the raw token itself becomes a term. Indexing additionally emits
+ * snake/camel sub-views of every token, but those views come from the same
+ * occurrence, so for each view v of a token t: docs(t) is a subset of
+ * docs(v). An AND over raw tokens therefore already implies every view
+ * constraint -- including them again cannot remove a document, it only
+ * traverses extra posting lists (a saturated view such as "term" can be
+ * the whole corpus) and adds the same occurrence's BM25 mass a second
+ * time. Views stay an indexing-side recall aid. */
 static int query_tokenize(pidx_scratch *s, const char *query,
                           uint32_t *n_terms_out) {
-    /* Minimal re-tokenization: walk raw tokens, emit full+snake+camel
-     * lowercase views into terms_buf, dedup small arrays. */
     px_buf_t *tb = &s->terms_buf;
     tb->len = 0;
     uint32_t n_terms = 0;
@@ -2095,68 +2099,28 @@ static int query_tokenize(pidx_scratch *s, const char *query,
             i++;
         const char *raw = query + start;
         size_t len = i - start;
-        /* collect views of this token into a small local list */
-        const char *views[8];
-        size_t view_lens[8];
-        uint32_t n_views = 0;
-        views[n_views] = raw;
-        view_lens[n_views++] = len;
-        size_t j = 0;
-        int first = 1;
-        while (j <= len) {
-            size_t e = j;
-            while (e < len && raw[e] != '_')
-                e++;
-            if (!(first && e == len) && e > j && n_views < 8) {
-                views[n_views] = raw + j;
-                view_lens[n_views++] = e - j;
-            }
-            if (e > j) {
-                size_t starts[PX_TERM_MAX + 1];
-                uint32_t nseg = camel_starts(raw + j, e - j, starts);
-                if (nseg > 1) {
-                    for (uint32_t si = 0; si < nseg && n_views < 8; si++) {
-                        size_t ss = starts[si];
-                        size_t se = (si + 1 < nseg) ? starts[si + 1]
-                                                    : (e - j);
-                        views[n_views] = raw + j + ss;
-                        view_lens[n_views++] = se - ss;
-                    }
-                }
-            }
-            first = 0;
-            if (e >= len)
+        if (len < PX_TERM_MIN || len > PX_TERM_MAX)
+            continue;
+        char low[PX_TERM_MAX + 1];
+        for (size_t x = 0; x < len; x++)
+            low[x] = px_lower(raw[x]);
+        int dup = 0;
+        for (uint32_t t = 0; t < n_terms; t++) {
+            if (s->term_lens[t] == len &&
+                memcmp(tb->data + s->term_offs[t], low, len) == 0) {
+                dup = 1;
                 break;
-            j = e + 1;
-        }
-        for (uint32_t v = 0; v < n_views; v++) {
-            size_t vlen = view_lens[v];
-            if (vlen < PX_TERM_MIN || vlen > PX_TERM_MAX)
-                continue;
-            char low[PX_TERM_MAX + 1];
-            for (size_t x = 0; x < vlen; x++)
-                low[x] = px_lower(views[v][x]);
-            /* dedup against collected terms */
-            int dup = 0;
-            for (uint32_t t = 0; t < n_terms; t++) {
-                if (s->term_lens[t] == vlen &&
-                    memcmp(tb->data + s->term_offs[t], low, vlen) == 0) {
-                    dup = 1;
-                    break;
-                }
             }
-            if (dup)
-                continue;
-            s->term_offs[n_terms] = (uint32_t)tb->len;
-            s->term_lens[n_terms] = (uint32_t)vlen;
-            if (px_buf_push(tb, low, vlen) != 0)
-                return PIDX_ERR_NOMEM;
-            if (px_buf_push(tb, "", 1) != 0)
-                return PIDX_ERR_NOMEM;
-            n_terms++;
-            if (n_terms >= PX_MAX_QUERY_TERMS)
-                break;
         }
+        if (dup)
+            continue;
+        s->term_offs[n_terms] = (uint32_t)tb->len;
+        s->term_lens[n_terms] = (uint32_t)len;
+        if (px_buf_push(tb, low, len) != 0)
+            return PIDX_ERR_NOMEM;
+        if (px_buf_push(tb, "", 1) != 0)
+            return PIDX_ERR_NOMEM;
+        n_terms++;
     }
     *n_terms_out = n_terms;
     return PIDX_OK;

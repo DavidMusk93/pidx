@@ -30,7 +30,10 @@ Highlights:
   (`computeMagic` → `computemagic`, `compute`, `magic`;
   `compute_magic` → `compute_magic`, `compute`, `magic`), so identifier
   queries land regardless of the caller's casing convention. ASCII fast
-  path, bytes ≥ 0x80 pass through as token bytes.
+  path, bytes ≥ 0x80 pass through as token bytes. Views are an indexing
+  aid: the query path requires the raw token only, because a document that
+  contains the token necessarily contains every one of its views, so
+  re-requiring or re-scoring them can only add posting work (v0.23.0).
 - **Bounded-query top-k.** Posting blocks carry a precomputed
   `max tf-norm` bound; single-term queries skip blocks header-only, and
   multi-term queries prune with block-max upper bounds and terminate
@@ -65,8 +68,8 @@ cc -O3 your_app.c -Ipidx-v0.22.0-linux-x86_64/include \
    pidx-v0.22.0-linux-x86_64/lib/libpidx.a -lm -pthread
 ```
 
-Query modes (`pidx_search_mode`): `bm25` (view-expansion AND,
-default), `exact` (single-term frequency ranking — the dominant
+Query modes (`pidx_search_mode`): `bm25` (raw-token AND over the
+view-built index, default), `exact` (single-term frequency ranking — the dominant
 code-search shape), `phrase` (consecutive raw tokens via stored
 token sequences). Deletes: builder tombstone marks + reader
 filtering, merge-time compaction, and collection-level incremental

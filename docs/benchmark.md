@@ -161,3 +161,103 @@ Known residual: pooled p99 in this receipt is 1.53 → 2.24 ms, i.e. the
 per-query win did not come with a tail-latency win on this run; the declared
 required metric is latency_p999, and the saturated-df classes still dominate
 the tail. Do not read this round as a tail-latency improvement.
+
+## Round 23 (query planner: view aliases are recall-only)
+
+The measured gap to the Rust arm was never the language. A token like
+`term_99` resolved to four AND terms (`term_99`, `term`, `99`, and the
+camel/digit split), and `term` is the saturated view of the corpus' hot
+token: every query re-walked a 20 000-doc posting list it did not need and
+scored the same occurrence twice. Tantivy resolves the same query to one or
+two lists, which is where its advantage came from.
+
+Design rule now enforced: **index-side views are a recall aid, not a query
+constraint and not BM25 mass.** The proof is structural, not empirical: a
+document that contains token `t` necessarily contains every snake/camel view
+of `t` (they are emitted from the same occurrence), so `docs(t) ⊆ docs(v)` for
+each view `v`; an AND over raw tokens therefore already implies every view
+constraint, and re-requiring a view cannot remove a document — it can only
+walk extra posting lists and double count the occurrence's score mass.
+
+```text
+[query token term_99]
+        |
+        +--> v0.22: AND(term_99, term, 99) + BM25 over all three
+        |        term df = 20000 (saturated)  -->  3 posting walks
+        |
+        +--> v0.23: AND(term_99) + BM25 over term_99
+                 uses the fact docs(term_99) subset docs(term)
+                 and docs(term_99) subset docs(99)   -->  1 posting walk
+```
+
+| Query (20k docs, same host) | v0.22 median | v0.23 median | tantivy 0.22.1 | v0.23 vs tantivy |
+| --- | ---: | ---: | ---: | ---: |
+| `term_99` | 970 µs | 37 µs | 485 µs | 12.9× faster |
+| `term_3` | 2063 µs | 51 µs | 670 µs | 13.1× faster |
+| `term_999` | 1369 µs | 34 µs | 475 µs | 14.0× faster |
+| `term100` | 199 µs | 40 µs | 78 µs | 1.9× faster |
+| `term100 term_99` (AND) | 1227 µs | 401 µs | 503 µs | 1.25× faster |
+
+Evidence: `docs/reports/benchmark-receipt-r23.json` (per-query receipt,
+`oracle_gate.all_match = true`, so the exhaustive reference scan still agrees
+with the fast path) and `bench/compare/comparison-receipt.json` (external
+engine, same corpus, recall@10 per query).
+
+Ranking model change, stated explicitly: dropping the alias terms removes
+their BM25 mass, so scores and therefore some orderings change. Verified
+drift on the comparison corpus: four of five queries return the **identical**
+top-10; the two-token AND query reorders one position. `tests/dst.c` gained
+`test_view_alias_invariance`, which asserts matched-set equality between the
+raw-token AND and the exhaustive view AND on the seeded corpus. Recall@10
+against tantivy is 1.0/0.9/1.0/1.0/0.9 — the 0.9 rows are definitional (word
+tokens vs identifier tokens), not a regression.
+
+Boundary: because the ranking model is deliberately re-baselined (result
+digest `bc0895…` → `9fd7…`), an identical-digest auto-bench verdict **cannot**
+be produced against a v0.22 arm; the numbers above are same-host A/B
+medians, not an auto-bench score. `bench/compare/auto-bench-manifest.json`
+records the new digest, and the next round's candidate is adjudicated against
+this commit.
+
+## Build memory: where the 7× goes (open item)
+
+Peak RSS for the 20 000-doc / 69 MB corpus build, sampled from `/proc`:
+
+| Arm | Peak RSS (median of 3) | Index bytes |
+| --- | ---: | ---: |
+| pidx builder | 564.7 MiB | 31.0 MB |
+| tantivy writer (1 thread) | 80.9 MiB | 22.1 MB |
+
+Instrumented breakdown at `pidx_builder_finish` (temporary probe, not in tree):
+
+| Component | Bytes | Note |
+| --- | ---: | --- |
+| `bposting_t` array capacity | 324.0 MiB | 10.6 M slots × 32 B (8.34 M live posts, doubling slack ~27 %) |
+| occurrence arena | 83.0 MiB | 10.84 M occ pairs × 8 B (`lines` + `seqs` u32) |
+| term table + doc slots | 0.3 MiB | 1 249 terms |
+| write buffers / doc store | ~30 MiB | index file assembled in memory |
+
+So the peak is architectural: 32 bytes per posting (two owned pointers and a
+count) plus one arena record per occurrence, all held until finish. A buddy
+allocator would tighten fragmentation and churn — it would **not** remove the
+per-posting footprint, which is where 7× comes from. The designed fix is to
+encode each 64-posting block *as it fills* (the on-disk block is already
+64 postings in docid order, and block bounds are computed per block), so live
+bytes become O(index bytes) instead of O(posting structs):
+
+```text
+[v0.23 builder]
+[per-term realloc array of 32 B structs] + [occ arena]
+        |                                   |
+        +-------- held until finish --------+  peak = 407 MiB structures
+
+[designed builder]
+[per-term 64-posting block buffer: encode on fill, keep bytes + bounds]
+        |
+        v
+   peak = encoded bytes (index-sized) + doc store, no pointer per posting
+```
+
+Gated next: block-encode-on-fill, a 16-byte posting descriptor if any struct
+survives, then re-measure peak RSS (target: within 1.5× of the tantivy arm)
+before claiming anything.
