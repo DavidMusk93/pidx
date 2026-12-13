@@ -30,9 +30,22 @@
 /* ------------------------------------------------------------------ */
 
 static uint64_t px_hash(const char *s, size_t len) {
-    uint64_t h = 1469598103934665603ULL;
-    for (size_t i = 0; i < len; i++) {
-        h ^= (uint8_t)s[i];
+    /* Chunked FNV-style mix (build-time only; never persisted, so the
+     * exact function is free to change). 8-byte steps via memcpy. */
+    uint64_t h = 1469598103934665603ULL ^ (uint64_t)len;
+    while (len >= 8) {
+        uint64_t w;
+        memcpy(&w, s, 8);
+        h ^= w;
+        h *= 1099511628211ULL;
+        h ^= h >> 29;
+        s += 8;
+        len -= 8;
+    }
+    if (len) {
+        uint64_t tail = 0;
+        memcpy(&tail, s, len);
+        h ^= tail;
         h *= 1099511628211ULL;
     }
     h ^= h >> 33;
@@ -319,6 +332,8 @@ struct pidx_builder {
         uint32_t lines[PX_OCC_STORE_CAP];
     } *doc_terms;
     uint32_t doc_terms_cap;
+    double *k_scratch; /* per-doc BM25 K table, built at finish */
+    uint32_t k_cap;
 };
 
 static void *builder_arena_alloc(pidx_builder *b, size_t bytes) {
@@ -854,6 +869,7 @@ void pidx_builder_free(pidx_builder *b) {
     }
     px_buf_free(&b->scratch_lower);
     free(b->scratch_toks);
+    free(b->k_scratch);
     free(b->doc_slots);
     free(b->doc_terms);
     free(b->terms);
@@ -929,6 +945,26 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
     secs[n_secs].offset = px_writer_tell(&w);
     memcpy(secs[n_secs].fourcc, "POST", 4);
     uint64_t post_start = px_writer_tell(&w);
+    /* Per-doc BM25 K table: one division per doc here instead of
+     * two per posting in the norm loops below. Values are bit-
+     * identical to the per-posting computation (same expression). */
+    if (b->n_docs > b->k_cap) {
+        double *nk = (double *)realloc(b->k_scratch,
+                                       b->n_docs * sizeof(double));
+        if (!nk)
+            goto done;
+        b->k_scratch = nk;
+        b->k_cap = b->n_docs;
+    }
+    {
+        double avgl_all2 = b->n_docs
+                               ? (double)b->total_tokens / (double)b->n_docs
+                               : 1.0;
+        for (uint32_t d = 0; d < b->n_docs; d++) {
+            double dl = b->docs[d].token_len ? (double)b->docs[d].token_len : 1.0;
+            b->k_scratch[d] = 1.2 * (0.25 + 0.75 * dl / avgl_all2);
+        }
+    }
     for (uint32_t t = 0; t < n_terms; t++) {
         bterm_t *term = sorted[t];
         post_off[t] = px_writer_tell(&w);
@@ -942,8 +978,7 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
             float block_max_norm = 0.0f;
             uint32_t block_max_tf = 0;
             /* Block-max bound computed in the single encoding pass
-             * below: max BM25 tf-normalization (without idf). */
-            double avgl = b->n_docs ? (double)b->total_tokens / (double)b->n_docs : 1.0;
+             * below using the per-doc K table built before this loop. */
             {
                 /* v4 FOR-bitpacked streams (see pack_for). */
                 uint32_t gaps[PX_POST_BLOCK];
@@ -960,10 +995,9 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
                     prev_doc = post->docid;
                     {
                         double f = (double)post->tf;
-                        double dl = b->docs[post->docid - b->docid_base].token_len
-                                        ? (double)b->docs[post->docid - b->docid_base].token_len
-                                        : 1.0;
-                        double norm = (f * 2.2) / (f + 1.2 * (0.25 + 0.75 * dl / avgl));
+                        double norm = (f * 2.2) /
+                                      (f + b->k_scratch[post->docid -
+                                                        b->docid_base]);
                         if ((float)norm > block_max_norm)
                             block_max_norm = (float)norm;
                         if (post->tf > block_max_tf)
@@ -2764,6 +2798,7 @@ typedef struct {
 typedef struct {
     px_writer_t *w;
     const uint32_t *doc_lens; /* final corpus, indexed by global docid */
+    double *doc_k;            /* per-doc BM25 K, built once per merge */
     double avg_len;
     int err;
     const uint8_t *deleted_bits; /* global tombstone bitmap or NULL */
@@ -2795,11 +2830,7 @@ static int merge_flush_block(merge_ctx_t *ctx) {
     uint32_t block_max_tf = 0;
     for (uint32_t i = 0; i < ctx->n; i++) {
         double f = (double)ctx->tfs[i];
-        double dl = ctx->doc_lens[ctx->docs[i]]
-                        ? (double)ctx->doc_lens[ctx->docs[i]]
-                        : 1.0;
-        double av = ctx->avg_len > 0.0 ? ctx->avg_len : 1.0;
-        double norm = (f * 2.2) / (f + 1.2 * (0.25 + 0.75 * dl / av));
+        double norm = (f * 2.2) / (f + ctx->doc_k[ctx->docs[i]]);
         if ((float)norm > block_max_norm)
             block_max_norm = (float)norm;
         if (ctx->tfs[i] > block_max_tf)
@@ -3030,6 +3061,14 @@ int pidx_merge2(const char *const *segment_paths, uint32_t n_segments,
     }
     ctx.doc_lens = doc_lens;
     ctx.avg_len = total_docs ? (double)total_tokens / (double)total_docs : 0.0;
+    ctx.doc_k = (double *)malloc((total_docs ? total_docs : 1) * sizeof(double));
+    if (!ctx.doc_k)
+        goto done;
+    for (uint64_t d = 0; d < total_docs; d++) {
+        double dl = doc_lens[d] ? (double)doc_lens[d] : 1.0;
+        double av = ctx.avg_len > 0.0 ? ctx.avg_len : 1.0;
+        ctx.doc_k[d] = 1.2 * (0.25 + 0.75 * dl / av);
+    }
     ctx.lines = (uint32_t *)malloc((size_t)PX_POST_BLOCK * PX_MAX_POS *
                                    sizeof(uint32_t));
     ctx.seqs = (uint32_t *)malloc((size_t)PX_POST_BLOCK * PX_MAX_POS *
@@ -3261,6 +3300,7 @@ int pidx_merge2(const char *const *segment_paths, uint32_t n_segments,
 done:
     if (w_live && w.fp)
         fclose(w.fp);
+    free(ctx.doc_k);
     free((void *)ctx.deleted_bits);
     free(ctx.seqs);
     free(ctx.lines);
