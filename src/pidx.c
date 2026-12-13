@@ -17,9 +17,9 @@
 #define PX_VERSION 4u /* final-state format; no legacy versions */
 #define PX_TERM_BLOCK 32u
 #define PX_POST_BLOCK 64u
-#define PX_INLINE_MAX 4u
+#define PX_INLINE_MAX 16u
 #define PX_DF_INLINE 0x80000000u
-#define PX_INLINE_MAX 4u      /* df<=4 terms store raw postings inline */
+#define PX_INLINE_MAX 16u      /* df<=4 terms store raw postings inline */
 #define PX_DF_INLINE 0x80000000u /* df bit 31: inline postings */
 #define PX_POST_HDR 28u /* max_tf, normf, n, entry_len, occ_len, first, last */
 #define PX_TERM_MAX 64u
