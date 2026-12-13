@@ -1,5 +1,15 @@
 # Benchmark (receipt-rendered)
 
+## Auto-bench perf loop (v0.8.0)
+
+Continuous optimization is adjudicated by flowkit `auto_bench`:
+baseline (`40e55bf`) vs candidate binaries must produce identical
+result digests, pass MAD gates, and clear the declared margin.
+Latest verdict: **pass, candidate +3.15%** (gate 2.0%), pooled
+p95 1.85 ms → 1.51 ms. Receipt: `docs/reports/auto-bench-receipt.json`,
+report: `docs/reports/auto-bench-report.md`, profile:
+`docs/reports/perf-profile.md` (gprof; total CPU −22%).
+
 Source of truth: `docs/reports/benchmark-receipt.json`
 (schema `pidx-bench-receipt.v1`, git rev `066e654`, gcc 12.2.0 `-O3`,
 Intel Xeon E5-2697 v2 @ 2.70 GHz, corpus seed 20261212,

@@ -1,0 +1,16 @@
+{
+  "engine": "pidx",
+  "docs": 20000,
+  "corpus_bytes": 69029413,
+  "build_seconds": 7.207,
+  "index_bytes": 26283428,
+  "open_median_us": 22.7,
+  "terms": 1249,
+  "queries": [
+    {"query": "term_99", "p50_us": 747.57, "p95_us": 898.56, "p99_us": 1211.07, "median_us": 768.97, "rel_mad": 0.0002, "stable": true, "top10": [7042,8177,18695,19764,9485,10966,14603,14947,4315,9873], "metrics_per_query": {"blocks_seen": 259, "blocks_skipped": 124, "blocks_decoded": 204, "postings_decoded": 26112, "docs_scored": 2802, "suffix_terms_built_total": 3}},
+    {"query": "term100", "p50_us": 244.73, "p95_us": 289.04, "p99_us": 462.69, "median_us": 249.96, "rel_mad": 0.0093, "stable": true, "top10": [18058,11903,13924,7238,6522,8663,16693,5595,8960,11529], "metrics_per_query": {"blocks_seen": 52, "blocks_skipped": 26, "blocks_decoded": 26, "postings_decoded": 3328, "docs_scored": 3328, "suffix_terms_built_total": 0}},
+    {"query": "term_3", "p50_us": 568.41, "p95_us": 635.26, "p99_us": 676.89, "median_us": 574.41, "rel_mad": 0.0011, "stable": true, "top10": [10345,5345,11186,18806,15097,254,7262,5981,4927,9556], "metrics_per_query": {"blocks_seen": 265, "blocks_skipped": 174, "blocks_decoded": 218, "postings_decoded": 27904, "docs_scored": 4352, "suffix_terms_built_total": 1}},
+    {"query": "term_999", "p50_us": 677.52, "p95_us": 818.80, "p99_us": 917.96, "median_us": 689.40, "rel_mad": 0.0081, "stable": true, "top10": [18614,17023,18719,4466,12198,10567,1326,8461,18455,9608], "metrics_per_query": {"blocks_seen": 249, "blocks_skipped": 128, "blocks_decoded": 196, "postings_decoded": 25088, "docs_scored": 2560, "suffix_terms_built_total": 2}},
+    {"query": "term100 term_99", "p50_us": 1472.56, "p95_us": 1671.99, "p99_us": 1746.08, "median_us": 1480.94, "rel_mad": 0.0074, "stable": true, "top10": [9873,5595,18228,3706,10966,16880,12459,5472,11687,2363], "metrics_per_query": {"blocks_seen": 312, "blocks_skipped": 0, "blocks_decoded": 311, "postings_decoded": 39686, "docs_scored": 2200, "suffix_terms_built_total": 1}}
+  ]
+}
