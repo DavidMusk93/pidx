@@ -81,6 +81,28 @@ fn views_of(raw: &str) -> Vec<String> {
     out
 }
 
+// Query path alignment: pidx v0.23 resolves a query to raw tokens only
+// (lowercased, deduped, 2..=64 chars); index-side views stay a recall aid.
+// Comparing against a view-expanded query would measure different work.
+fn query_terms(query: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for c in query.chars().chain(std::iter::once(' ')) {
+        if is_tok_char(c) {
+            cur.push(c);
+        } else if !cur.is_empty() {
+            let low = cur.to_lowercase();
+            let n = low.chars().count();
+            if (2..=64).contains(&n) && !out.contains(&low) {
+                out.push(low);
+            }
+            cur.clear();
+        }
+    }
+    out
+}
+
+#[allow(dead_code)]
 fn query_views(query: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut cur = String::new();
@@ -292,7 +314,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut qjson: Vec<String> = Vec::new();
     for q in &queries {
-        let view_terms = query_views(q);
+        let view_terms = query_terms(q);
+        let mut term_dfs: Vec<String> = Vec::new();
+        for t in &view_terms {
+            let df = searcher
+                .doc_freq(&Term::from_field_text(body, t))
+                .unwrap_or(0);
+            term_dfs.push(format!("{{\"t\": {:?}, \"df\": {}}}", t, df));
+        }
         let term_queries: Vec<(Occur, Box<dyn Query>)> = view_terms
             .iter()
             .map(|t| {
@@ -337,7 +366,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mad = median(std::mem::take(&mut devs));
         let rel_mad = if med > 0.0 { mad / med } else { 0.0 };
         qjson.push(format!(
-            "{{\"query\": {:?}, \"p50_us\": {:.2}, \"p95_us\": {:.2}, \"p99_us\": {:.2}, \"median_us\": {:.2}, \"rel_mad\": {:.4}, \"stable\": {}, \"top10\": {:?}}}",
+            "{{\"query\": {:?}, \"p50_us\": {:.2}, \"p95_us\": {:.2}, \"p99_us\": {:.2}, \"median_us\": {:.2}, \"rel_mad\": {:.4}, \"stable\": {}, \"terms\": [{}], \"top10\": {:?}}}",
             q,
             percentile(&lat0, 0.50),
             percentile(&lat0, 0.95),
@@ -345,6 +374,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             med,
             rel_mad,
             rel_mad <= 0.10,
+            term_dfs.join(", "),
             top10
         ));
     }

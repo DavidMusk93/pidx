@@ -2634,6 +2634,61 @@ static void topk_sort(pidx_scratch *s, uint32_t n_hits) {
     }
 }
 
+/* Diagnostic: expose one term's posting-block directory (docid range and
+ * stored max score-norm per block). Harnesses use it to compute pruning
+ * headroom without decoding postings; the serving path reads the same
+ * fields from block headers directly. */
+int pidx_term_blocks(pidx_reader *r, const char *term, pidx_block_info *out,
+                     uint32_t cap, uint32_t *n_out) {
+    if (!r || !term || !out || !n_out)
+        return PIDX_ERR_ARG;
+    *n_out = 0;
+    term_meta_t meta;
+    if (reader_lookup_term(r, term, (uint32_t)strlen(term), &meta) != 0)
+        return 1; /* absent term */
+    if (meta.inline_postings) {
+        /* Inline terms live in the inline stream: report one pseudo block
+         * spanning the term's postings with no stored bound. */
+        if (cap < 1)
+            return PIDX_ERR_NOMEM;
+        uint32_t *docs = (uint32_t *)malloc(sizeof(uint32_t) * (meta.df ? meta.df : 1));
+        uint32_t *tfs = (uint32_t *)malloc(sizeof(uint32_t) * (meta.df ? meta.df : 1));
+        if (!docs || !tfs) {
+            free(docs);
+            free(tfs);
+            return PIDX_ERR_NOMEM;
+        }
+        int rc = inline_scan(r, &meta, docs, tfs, NULL, UINT32_MAX, NULL, NULL,
+                             0, NULL);
+        if (rc == 0) {
+            out[0].first_doc = meta.df ? docs[0] : 0;
+            out[0].last_doc = meta.df ? docs[meta.df - 1] : 0;
+            out[0].max_norm = 0.0f;
+            *n_out = 1;
+        }
+        free(docs);
+        free(tfs);
+        return rc == 0 ? PIDX_OK : PIDX_ERR_FORMAT;
+    }
+    uint32_t nb = 0;
+    uint64_t off = meta.post_off;
+    uint64_t end = meta.post_off + meta.post_len;
+    while (off + PX_POST_HDR <= end) {
+        const uint8_t *p = r->base + off;
+        if (nb < cap) {
+            uint32_t bits = px_get_u32le(p + 4);
+            memcpy(&out[nb].max_norm, &bits, 4);
+            out[nb].first_doc = px_get_u32le(p + 20);
+            out[nb].last_doc = px_get_u32le(p + 24);
+        }
+        uint32_t payload_len = px_get_u32le(p + 12);
+        nb++;
+        off += PX_POST_HDR + payload_len;
+    }
+    *n_out = nb;
+    return nb > cap ? PIDX_ERR_NOMEM : PIDX_OK;
+}
+
 /* Exhaustive reference scan: the correctness oracle for the ranked
  * path, never a serving path. It decodes every posting of every
  * resolved term, accumulates the same BM25 sum for each doc that

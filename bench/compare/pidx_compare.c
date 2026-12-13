@@ -112,6 +112,55 @@ static double percentile(double *sorted, int n, double p) {
     return sorted[lo] * (1.0 - frac) + sorted[hi] * frac;
 }
 
+
+/* Query-term identity for the alignment gate. Replicates the v0.23 query
+ * path (token chars, lowercase ASCII, dedupe, 2..64 bytes) so the receipt
+ * carries the exact term set and df the engine will use. The replica is
+ * cross-checked against the engine's own terms_resolved metric: a mismatch
+ * marks the row unaligned rather than silently comparing different work. */
+static uint32_t align_query_terms(const char *q, char terms[][65], uint32_t cap,
+                                  uint32_t *lens) {
+    uint32_t n = 0;
+    size_t i = 0, qlen = strlen(q);
+    while (i < qlen && n < cap) {
+        unsigned char c = (unsigned char)q[i];
+        int tok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '_' || c >= 0x80;
+        if (!tok) {
+            i++;
+            continue;
+        }
+        size_t start = i;
+        while (i < qlen) {
+            unsigned char d = (unsigned char)q[i];
+            int tk = (d >= 'a' && d <= 'z') || (d >= 'A' && d <= 'Z') ||
+                     (d >= '0' && d <= '9') || d == '_' || d >= 0x80;
+            if (!tk)
+                break;
+            i++;
+        }
+        size_t len = i - start;
+        if (len < 2 || len > 64)
+            continue;
+        char low[65];
+        for (size_t x = 0; x < len; x++) {
+            char ch = q[start + x];
+            low[x] = (ch >= 'A' && ch <= 'Z') ? (char)(ch - 'A' + 'a') : ch;
+        }
+        low[len] = '\0';
+        int dup = 0;
+        for (uint32_t t = 0; t < n; t++)
+            if (lens[t] == len && memcmp(terms[t], low, len) == 0)
+                dup = 1;
+        if (dup)
+            continue;
+        memcpy(terms[n], low, len + 1);
+        lens[n] = (uint32_t)len;
+        n++;
+    }
+    return n;
+}
+
 static int cmp_str(const void *a, const void *b) {
     return strcmp(*(char *const *)a, *(char *const *)b);
 }
@@ -363,9 +412,27 @@ int main(int argc, char **argv) {
                     "oracle mismatch: query=%s fast_n=%u ref_n=%u\n", q,
                     top10_n, ref_n);
         }
+        char align_terms[32][65];
+        uint32_t align_lens[32];
+        uint32_t align_n = align_query_terms(q, align_terms, 32, align_lens);
+        char term_json[2048];
+        size_t tj = 0;
+        term_json[0] = '\0';
+        for (uint32_t at = 0; at < align_n; at++) {
+            uint32_t df = 0;
+            (void)pidx_term_df(r, align_terms[at], &df);
+            tj += (size_t)snprintf(term_json + tj, sizeof term_json - tj,
+                                   "%s{\"t\": \"%s\", \"df\": %u}", at ? ", " : "",
+                                   align_terms[at], df);
+            if (tj >= sizeof term_json - 64)
+                break;
+        }
+        int terms_aligned =
+            (uint64_t)align_n == pidx_scratch_metrics(s)->terms_resolved ? 1 : 0;
         fprintf(out,
-                "    {\"query\": \"%s\", \"p50_us\": %.2f, \"p95_us\": %.2f, \"p99_us\": %.2f, \"median_us\": %.2f, \"rel_mad\": %.4f, \"stable\": %s, \"oracle_match\": %s, \"top10\": [",
-                q, percentile(lat, iters, 0.50), percentile(lat, iters, 0.95),
+                "    {\"query\": \"%s\", \"terms\": [%s], \"terms_aligned\": %s, \"p50_us\": %.2f, \"p95_us\": %.2f, \"p99_us\": %.2f, \"median_us\": %.2f, \"rel_mad\": %.4f, \"stable\": %s, \"oracle_match\": %s, \"top10\": [",
+                q, term_json, terms_aligned ? "true" : "false",
+                percentile(lat, iters, 0.50), percentile(lat, iters, 0.95),
                 percentile(lat, iters, 0.99), med, rel_mad,
                 rel_mad <= 0.10 ? "true" : "false",
                 oracle_ok ? "true" : "false");

@@ -190,18 +190,31 @@ walk extra posting lists and double count the occurrence's score mass.
                  and docs(term_99) subset docs(99)   -->  1 posting walk
 ```
 
-| Query (20k docs, same host) | v0.22 median | v0.23 median | tantivy 0.22.1 | v0.23 vs tantivy |
-| --- | ---: | ---: | ---: | ---: |
-| `term_99` | 970 µs | 37 µs | 485 µs | 12.9× faster |
-| `term_3` | 2063 µs | 51 µs | 670 µs | 13.1× faster |
-| `term_999` | 1369 µs | 34 µs | 475 µs | 14.0× faster |
-| `term100` | 199 µs | 40 µs | 78 µs | 1.9× faster |
-| `term100 term_99` (AND) | 1227 µs | 401 µs | 503 µs | 1.25× faster |
+| Query (20k docs, same host) | v0.22 median | v0.23 median | tantivy (unaudited, see correction) |
+| --- | ---: | ---: | ---: |
+| `term_99` | 970 µs | 37 µs | 485 µs |
+| `term_3` | 2063 µs | 51 µs | 670 µs |
+| `term_999` | 1369 µs | 34 µs | 475 µs |
+| `term100` | 199 µs | 40 µs | 78 µs |
+| `term100 term_99` (AND) | 1227 µs | 401 µs | 503 µs |
+
+The v0.22 → v0.23 columns are a same-engine A/B and stand on their own. The
+tantivy column of that run does **not**: see the correction below.
 
 Evidence: `docs/reports/benchmark-receipt-r23.json` (per-query receipt,
 `oracle_gate.all_match = true`, so the exhaustive reference scan still agrees
 with the fast path) and `bench/compare/comparison-receipt.json` (external
 engine, same corpus, recall@10 per query).
+
+Correction (round 24): the "12.9–14× faster than tantivy" comparison first
+written here was **misaligned**. pidx v0.23 resolved `term_99` to one raw
+token while the tantivy arm in that run still resolved it to three view
+tokens, so the two arms executed different work and the ratio was empty. The
+v0.22 → v0.23 internal numbers above are unaffected (same engine, same term
+set, only the plan changed). Round 24 added a work-identity gate to the
+comparison harness and re-measured; the aligned position is in the roadmap
+(`docs/plans/roadmap-industry.md`) and in
+`bench/compare/comparison-receipt.json`.
 
 Ranking model change, stated explicitly: dropping the alias terms removes
 their BM25 mass, so scores and therefore some orderings change. Verified
@@ -209,8 +222,10 @@ drift on the comparison corpus: four of five queries return the **identical**
 top-10; the two-token AND query reorders one position. `tests/dst.c` gained
 `test_view_alias_invariance`, which asserts matched-set equality between the
 raw-token AND and the exhaustive view AND on the seeded corpus. Recall@10
-against tantivy is 1.0/0.9/1.0/1.0/0.9 — the 0.9 rows are definitional (word
-tokens vs identifier tokens), not a regression.
+against the then-current tantivy arm was 1.0/0.9/1.0/1.0/0.9; after round 24
+aligned both arms on raw tokens, recall stays 1.0/0.9/1.0/1.0/0.9 and the
+residual 0.9 rows are the fieldnorm quantization difference, not a
+regression.
 
 Boundary: because the ranking model is deliberately re-baselined (result
 digest `bc0895…` → `9fd7…`), an identical-digest auto-bench verdict **cannot**
@@ -261,3 +276,35 @@ bytes become O(index bytes) instead of O(posting structs):
 Gated next: block-encode-on-fill, a 16-byte posting descriptor if any struct
 survives, then re-measure peak RSS (target: within 1.5× of the tantivy arm)
 before claiming anything.
+
+## Round 24 (comparison alignment gate + multi-term headroom)
+
+Two things were wrong and both are now instruments rather than prose.
+
+**The comparison did not align work identity.** Round 23's "12.9–14× vs
+tantivy" compared one resolved term against three: same query string, different
+plans. `bench/compare/run_compare.py` now requires both arms to report the
+same term set and the same df per term (`terms` arrays from
+`bench/compare/pidx_compare.c` and `tantivy-bench`), refuses to emit a speedup
+for any row that fails, and exits non-zero. `tantivy-bench` also stopped
+view-expanding its queries, so both engines resolve a query the same way.
+
+Aligned position (`bench/compare/comparison-receipt.json`):
+
+| Query | pidx | tantivy | ratio |
+| --- | ---: | ---: | ---: |
+| `term_99` | 43.8 µs | 82.3 µs | 1.88× |
+| `term100` | 59.8 µs | 87.4 µs | 1.46× |
+| `term_3` | 109.0 µs | 185.2 µs | 1.70× |
+| `term_999` | 54.6 µs | 76.8 µs | 1.41× |
+| `term100 term_99` | 941.5 µs | 260.7 µs | **0.28×** |
+
+**Multi-term block-max pruning is dead on arrival — measured, not assumed.**
+`make wand-probe` replays the engine's visit order and counts how many
+intersection docs the only sound stored bound (per-block `max_norm`) could
+skip: 73.7 % on a single-term query, **0.5 % on the two-term AND**. An AND
+candidate is in both lists by construction, so both block maxima are near their
+peak simultaneously and the bound stops discriminating. The AND path's 941 µs
+is not wasted scoring (it scores exactly the 2 200 intersection docs); it is
+72 ns per posting walked, ten times the single-term path's 6.6 ns. The lever is
+the merge loop, not the bound.

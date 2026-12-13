@@ -73,6 +73,13 @@ build/pidx-compare: bench/compare/pidx_compare.c bench/prof/sampler.c build/libp
 compare: build/pidx-compare
 	python3 bench/compare/run_compare.py
 
+# Pruning headroom probe (harness): how many intersection docs a sound
+# per-document block bound could skip, before any block-max WAND is written.
+build/pidx-wand-probe: bench/compare/wand_probe.c build/libpidx.a
+	$(CC) $(CFLAGS) $(INC) bench/compare/wand_probe.c build/libpidx.a -lm -o $@
+
+wand-probe: build/pidx-wand-probe
+
 bench: build/pidx-bench
 	@mkdir -p docs/reports
 	./build/pidx-bench docs/reports/benchmark-receipt.json

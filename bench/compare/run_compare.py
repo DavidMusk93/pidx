@@ -60,23 +60,40 @@ def main() -> int:
 
     pq, tq = by_query(pidx), by_query(tantivy)
     rows = []
+    misaligned = []
     for name in pq:
         p, t = pq[name], tq[name]
         pset, tset = set(p["top10"]), set(t["top10"])
         denom = max(1, min(len(pset), len(tset)))
-        rows.append({
+        # Work identity gate: a latency ratio is only meaningful when both
+        # engines resolve the same term set against the same df. Anything
+        # else compares different work, so the row carries no speedup.
+        pterms = p.get("terms") or []
+        tterms = t.get("terms") or []
+        terms_aligned = bool(p.get("terms_aligned", False)) and pterms == tterms
+        if not terms_aligned:
+            misaligned.append(name)
+        row = {
             "query": name,
+            "aligned": terms_aligned,
+            "terms": pterms,
+            "tantivy_terms": tterms,
             "pidx_median_us": p["median_us"],
             "tantivy_median_us": t["median_us"],
             "pidx_p95_us": p["p95_us"],
             "tantivy_p95_us": t["p95_us"],
-            "speedup_median_x": round(t["median_us"] / max(p["median_us"], 1e-9), 2),
             "pidx_stable": p["stable"],
             "tantivy_stable": t["stable"],
             "recall_at_10_vs_tantivy": round(len(pset & tset) / denom, 3),
             "pidx_top10": p["top10"],
             "tantivy_top10": t["top10"],
-        })
+        }
+        if terms_aligned:
+            row["speedup_median_x"] = round(
+                t["median_us"] / max(p["median_us"], 1e-9), 2)
+        else:
+            row["speedup_median_x"] = None
+        rows.append(row)
 
     rev = subprocess.run(
         ["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"],
@@ -93,6 +110,10 @@ def main() -> int:
             "build_seconds": tantivy["build_seconds"],
             "index_bytes": tantivy["index_bytes"],
         },
+        "alignment": {
+            "contract": "both engines resolve the same raw-token term set and report the same df per term before any latency ratio is emitted; tantivy fieldnorm quantization keeps top-10 equality a diagnostic, not the gate",
+            "all_aligned": not misaligned,
+        },
         "queries": rows,
         "generated_at_unix": int(time.time()),
     }
@@ -100,9 +121,15 @@ def main() -> int:
     out.write_text(json.dumps(receipt, indent=2))
     print(f"receipt: {out}")
     for r in rows:
+        mark = "" if r["aligned"] else "  MISALIGNED (no speedup claimed)"
+        speed = "-" if r["speedup_median_x"] is None else f"{r['speedup_median_x']}x"
         print(f"{r['query']:<18} pidx={r['pidx_median_us']:8.1f}us "
               f"tantivy={r['tantivy_median_us']:8.1f}us "
-              f"speedup={r['speedup_median_x']}x recall@10={r['recall_at_10_vs_tantivy']}")
+              f"speedup={speed} recall@10={r['recall_at_10_vs_tantivy']}{mark}")
+    if misaligned:
+        print(f"alignment gate failed on {len(misaligned)} quer"
+              f"{'y' if len(misaligned) == 1 else 'ies'}: {misaligned}")
+        return 3
     return 0
 
 

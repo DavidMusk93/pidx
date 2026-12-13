@@ -124,6 +124,19 @@ void pidx_scratch_reset_metrics(pidx_scratch *s);
 int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
                 uint32_t k, pidx_hit *out, uint32_t *n_out);
 
+/* One posting block's identity and stored bound (diagnostics). */
+typedef struct {
+    uint32_t first_doc;
+    uint32_t last_doc;
+    float max_norm; /* max BM25 length-normalized tf in the block */
+} pidx_block_info;
+
+/* Report the posting-block directory of one term (ascending docid). Fills
+ * up to `cap` blocks and sets *n_out to the total count; returns
+ * PIDX_ERR_NOMEM when cap was too small, 1 when the term is absent. Harness/diagnostic use only. */
+int pidx_term_blocks(pidx_reader *r, const char *term, pidx_block_info *out,
+                     uint32_t cap, uint32_t *n_out);
+
 /* Exhaustive reference scan for the ranked path: same tokenizer, idf and
  * BM25 terms as pidx_search, but every posting is decoded, every doc that
  * matches all terms is scored, and no block skipping / theta early exit /
