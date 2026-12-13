@@ -390,7 +390,7 @@ static void run_seed(uint64_t seed, int docs) {
                                      &n_lines);
         CHECK(rc == PIDX_OK, "term lines rc");
         for (uint32_t i = 1; i < n_lines; i++)
-            CHECK(lines[i] > lines[i - 1], "lines ascending");
+            CHECK(lines[i] >= lines[i - 1], "lines non-decreasing");
     }
 
     pidx_scratch_free(s);
@@ -602,6 +602,203 @@ static void run_seed_segmented(uint64_t seed, int docs, int n_segments) {
     remove(merged);
 }
 
+
+/* Exact mode: top-k by raw term frequency, docid tiebreak. */
+static void check_exact(pidx_reader *r, pidx_scratch *s, const char *term) {
+    typedef struct { uint32_t docid, tf; } dt_t;
+    dt_t want[MAX_DOCS];
+    uint32_t nw = 0;
+    for (int d = 0; d < n_docs; d++) {
+        for (uint32_t i = 0; i < oracle_tf_n[d]; i++) {
+            if (strcmp(oracle_tf[d][i].term, term) == 0) {
+                want[nw].docid = (uint32_t)d;
+                want[nw].tf = oracle_tf[d][i].tf;
+                nw++;
+                break;
+            }
+        }
+    }
+    for (uint32_t i = 1; i < nw; i++) {
+        dt_t key = want[i];
+        uint32_t j = i;
+        while (j > 0 && (want[j - 1].tf < key.tf ||
+                         (want[j - 1].tf == key.tf &&
+                          want[j - 1].docid > key.docid))) {
+            want[j] = want[j - 1];
+            j--;
+        }
+        want[j] = key;
+    }
+    pidx_hit got[16];
+    uint32_t got_n = 0;
+    CHECK(pidx_search_mode(r, s, term, PIDX_MODE_EXACT, 10, got, &got_n) ==
+              PIDX_OK,
+          "exact search rc");
+    uint32_t m = nw < 10 ? nw : 10;
+    CHECK(got_n == m, "exact hit count");
+    for (uint32_t i = 0; i < m && i < got_n; i++) {
+        CHECK(got[i].docid == want[i].docid, "exact docid order");
+        CHECK(fabs((double)got[i].score - (double)want[i].tf) < 1e-3,
+              "exact score=tf");
+    }
+}
+
+static int hit_in(pidx_hit *hits, uint32_t n, uint32_t docid) {
+    for (uint32_t i = 0; i < n; i++)
+        if (hits[i].docid == docid)
+            return 1;
+    return 0;
+}
+
+static void test_modes_and_deletes(void) {
+    /* --- hand corpus for phrase --- */
+    static const char *hand[] = {
+        "alpha beta gamma alpha beta\n",
+        "alpha gamma beta\n",
+        "beta alpha beta gamma\n",
+        "alpha beta\n",
+    };
+    const char *path = "/tmp/pidx-dst-modes.pidx";
+    pidx_builder *b = pidx_builder_new(0);
+    for (int d = 0; d < 4; d++) {
+        char pth[32];
+        snprintf(pth, sizeof pth, "h%d.txt", d);
+        pidx_builder_add_doc(b, pth, (uint32_t)strlen(pth), NULL, 0, hand[d],
+                             strlen(hand[d]), NULL);
+    }
+    CHECK(pidx_builder_finish(b, path) == PIDX_OK, "modes build");
+    int err = 0;
+    pidx_reader *r = pidx_open(path, 0, &err);
+    CHECK(r != NULL, "modes open");
+    pidx_scratch *s = pidx_scratch_new();
+    pidx_hit got[16];
+    uint32_t gn = 0;
+    CHECK(pidx_search_mode(r, s, "alpha beta", PIDX_MODE_PHRASE, 10, got,
+                           &gn) == PIDX_OK,
+          "phrase rc");
+    CHECK(gn == 3, "phrase hit count");
+    if (gn == 3) {
+        CHECK(got[0].docid == 0 && got[0].score == 2.0f, "phrase top doc0 x2");
+        CHECK(got[1].docid == 2 && got[1].score == 1.0f, "phrase doc2 x1");
+        CHECK(got[2].docid == 3 && got[2].score == 1.0f, "phrase doc3 x1");
+    }
+    CHECK(pidx_search_mode(r, s, "beta gamma", PIDX_MODE_PHRASE, 10, got,
+                           &gn) == PIDX_OK,
+          "phrase2 rc");
+    CHECK(gn == 2 && hit_in(got, gn, 0) && hit_in(got, gn, 2),
+          "phrase beta gamma docs");
+    CHECK(pidx_search_mode(r, s, "alpha", PIDX_MODE_EXACT, 10, got, &gn) ==
+              PIDX_OK,
+          "exact hand rc");
+    CHECK(gn == 4 && got[0].docid == 0 && got[0].score == 2.0f,
+          "exact alpha counts");
+    pidx_scratch_free(s);
+    pidx_close(r);
+    remove(path);
+
+    /* --- random corpus: exact vs oracle + builder delete marks --- */
+    gen_corpus(4242, 60);
+    const char *dpath = "/tmp/pidx-dst-del.pidx";
+    b = pidx_builder_new(0);
+    for (int d = 0; d < n_docs; d++) {
+        pidx_builder_add_doc(b, doc_paths[d], (uint32_t)strlen(doc_paths[d]),
+                             NULL, 0, doc_texts[d], strlen(doc_texts[d]),
+                             NULL);
+    }
+    CHECK(pidx_builder_mark_deleted(b, 3) == PIDX_OK, "mark del 3");
+    CHECK(pidx_builder_mark_deleted(b, 17) == PIDX_OK, "mark del 17");
+    CHECK(pidx_builder_finish(b, dpath) == PIDX_OK, "del build");
+    r = pidx_open(dpath, 0, &err);
+    CHECK(r != NULL, "del open");
+    s = pidx_scratch_new();
+    {
+        uint32_t df = 0;
+        CHECK(pidx_term_df(r, "compute_magic", &df) == PIDX_OK && df > 0,
+              "term df present");
+        CHECK(pidx_search(r, s, "compute_magic", 16, got, &gn) == PIDX_OK,
+              "del ranked search");
+        /* got array is only 16 wide in this scope; use exact mode k=10
+         * plus a direct occs probe for the deleted docs instead */
+        (void)df;
+        uint32_t seqs[64], lines[64], nocc = 0;
+        CHECK(pidx_doc_term_occs(r, s, "compute_magic", 3, seqs, lines, 64,
+                                 &nocc) == PIDX_OK,
+              "occs probe deleted doc still stored");
+        CHECK(pidx_search_mode(r, s, "compute_magic", PIDX_MODE_EXACT, 10,
+                               got, &gn) == PIDX_OK,
+              "del exact search");
+        CHECK(!hit_in(got, gn, 3) && !hit_in(got, gn, 17),
+              "deleted docs excluded from exact");
+    }
+    /* exact-vs-oracle on a fresh (no-delete) build of same corpus */
+    pidx_scratch_free(s);
+    pidx_close(r);
+    remove(dpath);
+    const char *epath = "/tmp/pidx-dst-exact.pidx";
+    b = pidx_builder_new(0);
+    for (int d = 0; d < n_docs; d++) {
+        pidx_builder_add_doc(b, doc_paths[d], (uint32_t)strlen(doc_paths[d]),
+                             NULL, 0, doc_texts[d], strlen(doc_texts[d]),
+                             NULL);
+    }
+    CHECK(pidx_builder_finish(b, epath) == PIDX_OK, "exact build");
+    r = pidx_open(epath, 0, &err);
+    CHECK(r != NULL, "exact open");
+    s = pidx_scratch_new();
+    check_exact(r, s, "compute_magic");
+    check_exact(r, s, "engine");
+    check_exact(r, s, "alpha");
+    pidx_scratch_free(s);
+    pidx_close(r);
+    remove(epath);
+
+    /* --- merge with tombstone file --- */
+    gen_corpus(777, 30);
+    const char *seg0 = "/tmp/pidx-dst-tomb-seg0.pidx";
+    const char *seg1 = "/tmp/pidx-dst-tomb-seg1.pidx";
+    const char *mout = "/tmp/pidx-dst-tomb-merged.pidx";
+    const char *tomb = "/tmp/pidx-dst-tomb.bin";
+    b = pidx_builder_new2(0, 0);
+    for (int d = 0; d < 15; d++)
+        pidx_builder_add_doc(b, doc_paths[d], (uint32_t)strlen(doc_paths[d]),
+                             NULL, 0, doc_texts[d], strlen(doc_texts[d]),
+                             NULL);
+    CHECK(pidx_builder_finish(b, seg0) == PIDX_OK, "tomb seg0");
+    b = pidx_builder_new2(0, 15);
+    for (int d = 15; d < 30; d++)
+        pidx_builder_add_doc(b, doc_paths[d], (uint32_t)strlen(doc_paths[d]),
+                             NULL, 0, doc_texts[d], strlen(doc_texts[d]),
+                             NULL);
+    CHECK(pidx_builder_mark_deleted(b, 2) == PIDX_OK, "tomb seg-local del");
+    CHECK(pidx_builder_finish(b, seg1) == PIDX_OK, "tomb seg1");
+    {
+        uint8_t bits[4] = {0, 0, 0, 0};
+        bits[9 / 8] |= (uint8_t)(1u << (9 % 8));
+        FILE *tf = fopen(tomb, "wb");
+        CHECK(tf != NULL, "tomb write open");
+        if (tf) {
+            fwrite(bits, 1, sizeof bits, tf);
+            fclose(tf);
+        }
+    }
+    const char *segs[2] = {seg0, seg1};
+    CHECK(pidx_merge2(segs, 2, tomb, mout) == PIDX_OK, "merge2 tombstone");
+    r = pidx_open(mout, 0, &err);
+    CHECK(r != NULL, "tomb merged open");
+    s = pidx_scratch_new();
+    CHECK(pidx_search_mode(r, s, "compute_magic", PIDX_MODE_EXACT, 10, got,
+                           &gn) == PIDX_OK,
+          "tomb exact search");
+    CHECK(!hit_in(got, gn, 9), "tombstone doc excluded after merge");
+    CHECK(!hit_in(got, gn, 17), "segment-marked doc excluded after merge");
+    pidx_scratch_free(s);
+    pidx_close(r);
+    remove(seg0);
+    remove(seg1);
+    remove(mout);
+    remove(tomb);
+}
+
 int main(int argc, char **argv) {
     uint64_t seed = 1;
     if (argc > 1)
@@ -611,6 +808,7 @@ int main(int argc, char **argv) {
     run_seed_segmented(seed + 5000, 120, 3);
     run_seed_segmented(seed + 6000, 30, 4);
     test_graph(seed + 2000);
+    test_modes_and_deletes();
     test_corruption();
     if (failures) {
         fprintf(stderr, "dst seed %llu: %d failures\n",

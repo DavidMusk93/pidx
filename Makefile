@@ -30,6 +30,27 @@ build/libpidx.so: build/common.o build/pidx.o build/pgraph.o
 build/pidx-dst: tests/dst.c build/libpidx.a build/libpgraph.a
 	$(CC) $(CFLAGS) $(INC) tests/dst.c build/libpidx.a build/libpgraph.a -lm -o $@
 
+build/pidx-cli: tools/pidx.c build/libpidx.a
+	$(CC) $(CFLAGS) $(INC) tools/pidx.c build/libpidx.a -lm -pthread -o $@
+
+test-cli: build/pidx-cli
+	@rm -rf .tmp/cli-test && mkdir -p .tmp/cli-test/docs
+	@printf 'alpha beta gamma\nalpha beta\n' > .tmp/cli-test/docs/a.txt
+	@printf 'compute_magic(value) engine run\n' > .tmp/cli-test/docs/b.rs
+	@printf 'beta alpha beta\n' > .tmp/cli-test/docs/c.txt
+	./build/pidx-cli init .tmp/cli-test/coll
+	./build/pidx-cli add .tmp/cli-test/coll .tmp/cli-test/docs/a.txt .tmp/cli-test/docs/b.rs
+	./build/pidx-cli add .tmp/cli-test/coll .tmp/cli-test/docs/c.txt
+	./build/pidx-cli verify .tmp/cli-test/coll
+	./build/pidx-cli query .tmp/cli-test/coll phrase 5 "alpha beta" | grep -q "docs/a.txt" || { echo "FAIL phrase"; exit 1; }
+	./build/pidx-cli query .tmp/cli-test/coll exact 5 "compute_magic" | grep -q "docs/b.rs" || { echo "FAIL exact"; exit 1; }
+	./build/pidx-cli delete .tmp/cli-test/coll 0
+	./build/pidx-cli query .tmp/cli-test/coll phrase 5 "alpha beta" | grep -q "docs/a.txt" && { echo "FAIL delete not applied"; exit 1; } || true
+	./build/pidx-cli stats .tmp/cli-test/coll | grep -q "deleted 1" || { echo "FAIL stats"; exit 1; }
+	./build/pidx-cli add .tmp/cli-test/coll .tmp/cli-test/docs/a.txt
+	./build/pidx-cli query .tmp/cli-test/coll phrase 5 "alpha beta" | grep -q "docs/a.txt" || { echo "FAIL re-add after delete"; exit 1; }
+	@echo "cli ok"
+
 test: build/pidx-dst
 	./build/pidx-dst 1
 	./build/pidx-dst 42
@@ -56,20 +77,22 @@ build/pidx-bench: bench/bench.c build/libpidx.a
 # Release bundle (fidx-style): header + static/shared libs built with
 # Zig's bundled Clang/LLVM (zig cc), no host toolchain required.
 release:
-	@mkdir -p build dist/pidx-v0.2.0-linux-x86_64/include dist/pidx-v0.2.0-linux-x86_64/lib
+	@mkdir -p build dist/pidx-v0.3.0-linux-x86_64/include dist/pidx-v0.3.0-linux-x86_64/lib
 	$(ZIG) cc -O3 -std=c11 -pthread -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 \
 		-fPIC $(INC) -c src/common.c -o build/common.zig.o
 	$(ZIG) cc -O3 -std=c11 -pthread -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 \
 		-fPIC $(INC) -c src/pidx.c -o build/pidx.zig.o
 	$(ZIG) cc -O3 -std=c11 -pthread -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 \
 		-fPIC $(INC) -c src/pgraph.c -o build/pgraph.zig.o
-	ar rcs dist/pidx-v0.2.0-linux-x86_64/lib/libpidx.a build/common.zig.o build/pidx.zig.o
-	ar rcs dist/pidx-v0.2.0-linux-x86_64/lib/libpgraph.a build/common.zig.o build/pgraph.zig.o
-	$(ZIG) cc -shared build/common.zig.o build/pidx.zig.o build/pgraph.zig.o -o dist/pidx-v0.2.0-linux-x86_64/lib/libpidx.so
-	cp include/pidx.h include/pgraph.h dist/pidx-v0.2.0-linux-x86_64/include/
-	cp src/common.c src/pidx.c src/pgraph.c dist/pidx-v0.2.0-linux-x86_64/ 2>/dev/null || true
-	tar -czf dist/pidx-v0.2.0-linux-x86_64.tar.gz -C dist pidx-v0.2.0-linux-x86_64
-	@echo "release: dist/pidx-v0.2.0-linux-x86_64.tar.gz"
+	ar rcs dist/pidx-v0.3.0-linux-x86_64/lib/libpidx.a build/common.zig.o build/pidx.zig.o
+	ar rcs dist/pidx-v0.3.0-linux-x86_64/lib/libpgraph.a build/common.zig.o build/pgraph.zig.o
+	$(ZIG) cc -shared build/common.zig.o build/pidx.zig.o build/pgraph.zig.o -o dist/pidx-v0.3.0-linux-x86_64/lib/libpidx.so
+	@mkdir -p dist/pidx-v0.3.0-linux-x86_64/bin
+	$(ZIG) cc -O3 -std=c11 -pthread -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 $(INC) tools/pidx.c build/common.zig.o build/pidx.zig.o -lm -o dist/pidx-v0.3.0-linux-x86_64/bin/pidx
+	cp include/pidx.h include/pgraph.h dist/pidx-v0.3.0-linux-x86_64/include/
+	cp src/common.c src/pidx.c src/pgraph.c dist/pidx-v0.3.0-linux-x86_64/ 2>/dev/null || true
+	tar -czf dist/pidx-v0.3.0-linux-x86_64.tar.gz -C dist pidx-v0.3.0-linux-x86_64
+	@echo "release: dist/pidx-v0.3.0-linux-x86_64.tar.gz"
 
 clean:
 	rm -rf build build-filc dist

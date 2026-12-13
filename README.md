@@ -52,6 +52,7 @@ Build from source (gcc or any C11 compiler):
 ```sh
 make test        # deterministic seeded tests vs brute-force oracles
 make test-filc   # same suite under Fil-C (FILCC=path/to/filcc)
+make test-cli    # collection CLI smoke test (add/delete/query)
 make bench        # emits docs/reports/benchmark-receipt.json
 ```
 
@@ -60,9 +61,16 @@ Or use the prebuilt release bundle (Zig LLVM / `zig cc`):
 ```sh
 curl -sLO https://github.com/DavidMusk93/pidx/releases/download/v0.1.0/pidx-v0.1.0-linux-x86_64.tar.gz
 tar -xzf pidx-v0.1.0-linux-x86_64.tar.gz
-cc -O3 your_app.c -Ipidx-v0.1.0-linux-x86_64/include \
-   pidx-v0.1.0-linux-x86_64/lib/libpidx.a -lm
+cc -O3 your_app.c -Ipidx-v0.3.0-linux-x86_64/include \
+   pidx-v0.3.0-linux-x86_64/lib/libpidx.a -lm -pthread
 ```
+
+Query modes (`pidx_search_mode`): `bm25` (view-expansion AND,
+default), `exact` (single-term frequency ranking — the dominant
+code-search shape), `phrase` (consecutive raw tokens via stored
+token sequences). Deletes: builder tombstone marks + reader
+filtering, merge-time compaction, and collection-level incremental
+updates via the CLI below.
 
 ```c
 #include "pidx.h"
@@ -83,6 +91,15 @@ for (uint32_t i = 0; i < n; i++) {
     pidx_doc(r, hits[i].docid, &path, &path_len, NULL, NULL, NULL);
     /* ... */
 }
+```
+
+CLI (in the release bundle as `bin/pidx`):
+
+```sh
+pidx init coll && pidx add coll src/*.rs
+pidx query coll phrase 5 "pidx_builder_add_doc"
+pidx delete coll 7        # tombstone, effective immediately
+pidx stats coll && pidx verify coll
 ```
 
 Threading model: one reader may be shared across threads; each query

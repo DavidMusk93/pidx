@@ -22,7 +22,8 @@ enum {
     PIDX_ERR_CRC = -3,
     PIDX_ERR_NOMEM = -4,
     PIDX_ERR_ARG = -5,
-    PIDX_ERR_TOO_LARGE = -6
+    PIDX_ERR_TOO_LARGE = -6,
+    PIDX_ERR_UNSUPPORTED = -7
 };
 
 /* Reader flags. */
@@ -52,6 +53,11 @@ pidx_builder *pidx_builder_new2(uint32_t flags, uint32_t docid_base);
  * statistics. Segments may be built concurrently by the caller. */
 int pidx_merge(const char *const *segment_paths, uint32_t n_segments,
                const char *out_path);
+/* Merge with an additional global tombstone bitmap file (raw bytes,
+ * bit i = docid i deleted; NULL = none). Tombstoned postings are
+ * compacted away in the output. */
+int pidx_merge2(const char *const *segment_paths, uint32_t n_segments,
+                const char *tombstone_path, const char *out_path);
 /* Tokenize `text` (NUL-terminated not required; `text_len` bytes),
  * index it as the next docid. `path` and `payload` are stored verbatim
  * in the doc store. Line numbers recorded for postings are the 1-based
@@ -115,6 +121,31 @@ void pidx_scratch_reset_metrics(pidx_scratch *s);
  * ties by docid ascending. `*n_out` receives the hit count. */
 int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
                 uint32_t k, pidx_hit *out, uint32_t *n_out);
+
+/* Query modes. RANKED is the BM25 view-expansion AND search above.
+ * EXACT looks up the first query token's full lowercase form as one
+ * dictionary term (no view expansion) and ranks by term frequency.
+ * PHRASE matches consecutive raw tokens (by stored token sequence),
+ * scored by occurrence count. Both skip delete-marked docs. */
+enum {
+    PIDX_MODE_RANKED = 0,
+    PIDX_MODE_EXACT = 1,
+    PIDX_MODE_PHRASE = 2
+};
+int pidx_search_mode(pidx_reader *r, pidx_scratch *s, const char *query,
+                     int mode, uint32_t k, pidx_hit *out, uint32_t *n_out);
+
+/* Occurrences of one term in one doc: token sequence numbers and line
+ * numbers, ascending by sequence. (v1 files store lines only: seqs are
+ * returned as 0 and phrase mode reports PIDX_ERR_UNSUPPORTED.) */
+int pidx_doc_term_occs(pidx_reader *r, pidx_scratch *s, const char *term,
+                       uint32_t docid, uint32_t *seqs, uint32_t *lines,
+                       uint32_t cap, uint32_t *n_out);
+
+/* Mark a local docid deleted in the builder. Postings are still
+ * written; the DELE bitmap filters them at query time, and merge
+ * compacts them away. */
+int pidx_builder_mark_deleted(pidx_builder *b, uint32_t local_docid);
 
 /* Collect the recorded line numbers of `term` (a single already-tokenized
  * term, e.g. "compute_magic") in `docid`. Lines are ascending. */

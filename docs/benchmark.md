@@ -44,3 +44,12 @@ Reading the counters (required metadata, per query):
 
 Reproduce: `make bench` (rewrites the receipt; numbers are
 host-bound and must be re-measured, not copied).
+
+## Real-corpus CLI smoke (not receipt-grade)
+
+Measured with the v0.3.0 CLI binary on this host (process startup
+included in query timings; treat as smoke evidence, not scores):
+65 files from ogit + ostore sources (184,333 tokens, 11,054 terms)
+indexed in 0.37 s to a 1,046,436-byte snapshot; BM25 and phrase
+queries returned in 12–26 ms wall time including process startup.
+Corpus: `find src vendor <additional-source-trees>/src -name '*.rs|*.c|*.h|*.html|*.md|*.toml' -size -512k`.

@@ -1,4 +1,4 @@
-# pidx wire format v1
+# pidx wire format v2 (reader also accepts v1)
 
 One immutable file per snapshot. All integers little-endian. Sections
 are 8-byte aligned; a directory after the last section lists them;
@@ -36,10 +36,13 @@ the block. The reader builds a block directory at open (offsets +
 first-term slices) and binary-searches it; lookup decodes at most one
 32-term block.
 
-POST blocks (≤128 postings): header 20 B = `f32 block_max_norm,
-u32 n, u32 payload_len, u32 first_docid, u32 last_docid`, then
-payload entries: `varint docid_delta, varint tf, varint n_pos,
-varint line (first absolute, then deltas) × n_pos`.
+POST blocks (≤128 postings), v2 header 24 B = `u32 max_tf,
+f32 block_max_norm, u32 n, u32 payload_len, u32 first_docid,
+u32 last_docid` (v1 files: 20 B without max_tf/norm order swap —
+readers branch on the header version). Payload entries:
+`varint docid_delta, varint tf, varint n_occ`, then per occurrence
+`varint seq_delta, varint line_delta` (seq = raw-token ordinal in
+the doc, used for phrase adjacency; v1 stored line deltas only).
 `block_max_norm` is the maximum BM25 tf-normalization
 `tf·(k1+1)/(tf + k1·(1−b + b·dl/avg))` over the block, computed at
 build time with true document lengths. Query upper bound for any doc
@@ -48,6 +51,20 @@ block regardless of length, which is what makes header-only skipping
 sound. (Using max-tf with the candidate's length instead is *not* a
 bound: a shorter doc with the same tf scores higher. The dst suite's
 brute-force oracle caught exactly this in an earlier iteration.)
+
+DELE (optional section): tombstone bitmap over docids (bit i =
+byte i/8, bit i%8), written by builders that saw explicit deletes
+(`pidx_builder_mark_deleted`). Readers filter marked docs at query
+time. Merge unions segment bitmaps plus an optional external
+tombstone file (`pidx_merge2`) and *compacts*: deleted postings are
+dropped from the output and no DELE section is written. Docids are
+never renumbered — deleted docs keep their DOCS entries.
+
+Incremental collections (CLI): a directory holds one merged
+snapshot + optional tombstone file. `delete` is an O(1) bitmap
+update effective immediately; `add` builds a segment at
+docid_base=ndocs and merges, applying and clearing tombstones.
+Updates are expressed as tombstone(old) + append(new docid).
 
 pgraph files share the header/directory/CRC conventions with magic
 `PGRH` (see `docs/graph.md`).
