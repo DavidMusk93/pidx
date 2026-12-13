@@ -62,6 +62,11 @@ sound. (Using max-tf with the candidate's length instead is *not* a
 bound: a shorter doc with the same tf scores higher. The dst suite's
 brute-force oracle caught exactly this in an earlier iteration.)
 
+Inline postings: terms with df <= 4 keep their postings in POST
+as a compact varint stream (`docid_delta, tf, nocc`, then
+`nocc x (seq_delta, line_delta)`) with no block header and no
+POSI entry; bit 31 of the TERM `df` field marks the mode.
+
 DELE (optional section): tombstone bitmap over docids (bit i =
 byte i/8, bit i%8), written by builders that saw explicit deletes
 (`pidx_builder_mark_deleted`). Readers filter marked docs at query

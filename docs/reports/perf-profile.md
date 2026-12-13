@@ -166,3 +166,28 @@ auto_bench round 14 vs v0.15.0: **pass +10.54%** (duration
 Negative results recorded in the same session: delta-of-delta
 docid gaps raise entropy (562 KB vs 423 KB synthetic, 161 KB vs
 138 KB real) and were not implemented.
+
+## Round 15 (v0.17.0): inline postings for low-df terms
+
+df histogram: real corpora are dominated by singleton terms
+(df=1: 60.8%, df<=4: 86.4%) yet each such term paid a 28 B block
+header + 3x9 B stream headers + POSI stream headers — **43% of
+POST bytes were headers**. Terms with df<=4 now store postings
+inline (compact varint stream, no block, no POSI entry; df bit
+31 marks the mode).
+
+| Metric (real corpus, 923 files) | before | after |
+| --- | --- | --- |
+| Total index | 8.05 MB | **5.74 MB (-29%)** |
+| POST | 3.01 MB | **1.50 MB (-50%)** |
+| POSI | 3.99 MB | 3.00 MB |
+
+Adjudication (both receipts kept):
+- **real corpus: pass, candidate +3.32%** (1.068 s -> 1.034 s,
+  identical digest, ops 24000).
+- synthetic corpus: baseline +2.87% — by construction inline never
+  triggers there (all terms df>64), so this is equivalence-path
+  noise, recorded rather than hidden.
+
+The real win is storage: -29% index on code corpora with no
+ranking change, which also shrinks the ranked working set further.

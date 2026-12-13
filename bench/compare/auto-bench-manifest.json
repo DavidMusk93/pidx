@@ -81,7 +81,7 @@
       "id": "candidate-r15",
       "name": "pidx round 15 (inline postings df<=4)",
       "kind": "native_binary",
-      "revision": "2a5d0ecec42d77402d99f9927992748fff592534",
+      "revision": "dd851b4997b9c702e553dd9955c1cee9a4d73324",
       "runtime": "gcc 12.2.0 -O3",
       "executable_sha256": "c72b2bea1b1a0f8a95f1c02867a0944139f9a995514ed12f7aff7925de6da425",
       "runtime_artifacts": [],

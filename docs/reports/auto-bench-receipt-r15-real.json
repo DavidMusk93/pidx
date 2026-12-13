@@ -1,0 +1,647 @@
+{
+  "schema_version": 1,
+  "benchmark_id": "pidx-perf-loop-real",
+  "objective": "Continuous optimization gate: a pidx candidate must beat the v0.7.0 baseline on pooled top-10 query latency with an identical result digest (same rankings), passing MAD stability and the declared margin.",
+  "manifest_sha256": "85f1171d4262cecdab8fa0c4c25156ec164c415c05f0ba60a945f3d0bfb6fa3a",
+  "scoring_model": "resource-value-v1",
+  "measurement_method": "linux-procfs-process-group-sampled-wait4-io-v1",
+  "started_unix_ms": 1797158353683,
+  "finished_unix_ms": 1797158367158,
+  "workload": {
+    "name": "pidx real corpus (923 files) 5-query campaign",
+    "unit": "searches",
+    "expected_operations": 24000,
+    "expected_result_digest": "f07ecd668ec352480b82acf6fadda04c73c88a41798a0b553a80929f418689e9",
+    "payload_distribution": "20000 docs / 69029413 bytes synthetic zipf code-like corpus (bench/compare/gen_corpus.py, FNV-1a64 0xefe368749fe9d6d9), identical for both arms",
+    "concurrency": 1,
+    "connections": 0,
+    "tls": false
+  },
+  "environment": {
+    "declared_hostname": "benchmark-host",
+    "observed_hostname": "benchmark-host",
+    "cpu_affinity": "0",
+    "observed_cpu_affinity": "0-3",
+    "numa_policy": "none (single-node container, declared only)",
+    "kernel_release": "6.1.0-54-amd64",
+    "logical_cpus": 4,
+    "notes": [
+      "3GB RAM host: page-cache pressure is part of the measured environment",
+      "each run rebuilds the index (build_seconds in metadata is evidence, latency_ms covers queries)",
+      "digest binds top-10 docid lists per query; any ranking change fails closed"
+    ]
+  },
+  "scoring": {
+    "performance_weight": 1.0,
+    "efficiency_weight": 0.0,
+    "cpu_second_price": 0.0,
+    "memory_gib_second_price": 0.0,
+    "read_gib_price": 0.0,
+    "write_gib_price": 0.0,
+    "minimum_score_margin_percent": 2.0
+  },
+  "alerts": {
+    "average_cpu_cores": 4.0,
+    "peak_rss_bytes": 4294967296,
+    "total_io_bytes": 42949672960
+  },
+  "candidates": [
+    {
+      "candidate_id": "baseline-v160",
+      "name": "pidx v0.16.0 baseline (2a5d0ec)",
+      "kind": "native_binary",
+      "revision": "2a5d0ecec42d77402d99f9927992748fff592534",
+      "runtime": "gcc 12.2.0 -O3",
+      "executable_path": "<workdir>/build/pidx-compare",
+      "executable_sha256": "2a144795053390fe5be3a04a32e398e553925295d4ca428ba81d4d9c63fa67a0",
+      "runtime_artifacts": [],
+      "runs": [
+        {
+          "phase": "warmup",
+          "round": 0,
+          "started_unix_ms": 1797158353683,
+          "duration_seconds": 1.3113094539999999,
+          "exit_code": 0,
+          "timed_out": false,
+          "resource": {
+            "cpu_seconds": 1.25,
+            "average_cpu_cores": 0.9532456249644335,
+            "peak_rss_bytes": 63066112,
+            "rss_gib_seconds": 0.05593105677948952,
+            "read_bytes": 0,
+            "write_bytes": 8245248,
+            "sample_count": 24
+          },
+          "output": {
+            "schema_version": 1,
+            "operations": 24000,
+            "errors": 0,
+            "result_digest": "f07ecd668ec352480b82acf6fadda04c73c88a41798a0b553a80929f418689e9",
+            "latency_ms": {
+              "p50": 0.018,
+              "p95": 0.0422,
+              "p99": 0.0587,
+              "p999": 0.0975
+            },
+            "allocations": null,
+            "wire_bytes": null,
+            "debug_task_ms": null,
+            "metadata": {
+              "blocks_decoded": 165000,
+              "blocks_skipped": 0,
+              "build_seconds": 0.804,
+              "compiler": "12.2.0",
+              "docs_scored": 189000,
+              "git_rev": "2a5d0ec",
+              "index_bytes": 8233548
+            }
+          },
+          "failure": null
+        },
+        {
+          "phase": "measurement",
+          "round": 0,
+          "started_unix_ms": 1797158356017,
+          "duration_seconds": 1.31111355,
+          "exit_code": 0,
+          "timed_out": false,
+          "resource": {
+            "cpu_seconds": 1.26,
+            "average_cpu_cores": 0.961015161501458,
+            "peak_rss_bytes": 63066112,
+            "rss_gib_seconds": 0.05866982942575836,
+            "read_bytes": 0,
+            "write_bytes": 8245248,
+            "sample_count": 24
+          },
+          "output": {
+            "schema_version": 1,
+            "operations": 24000,
+            "errors": 0,
+            "result_digest": "f07ecd668ec352480b82acf6fadda04c73c88a41798a0b553a80929f418689e9",
+            "latency_ms": {
+              "p50": 0.0179,
+              "p95": 0.0432,
+              "p99": 0.069,
+              "p999": 0.1121
+            },
+            "allocations": null,
+            "wire_bytes": null,
+            "debug_task_ms": null,
+            "metadata": {
+              "blocks_decoded": 165000,
+              "blocks_skipped": 0,
+              "build_seconds": 0.794,
+              "compiler": "12.2.0",
+              "docs_scored": 189000,
+              "git_rev": "2a5d0ec",
+              "index_bytes": 8233548
+            }
+          },
+          "failure": null
+        },
+        {
+          "phase": "measurement",
+          "round": 1,
+          "started_unix_ms": 1797158359400,
+          "duration_seconds": 1.076180885,
+          "exit_code": 0,
+          "timed_out": false,
+          "resource": {
+            "cpu_seconds": 0.98,
+            "average_cpu_cores": 0.9106275846926978,
+            "peak_rss_bytes": 63029248,
+            "rss_gib_seconds": 0.04489003078392791,
+            "read_bytes": 0,
+            "write_bytes": 8245248,
+            "sample_count": 21
+          },
+          "output": {
+            "schema_version": 1,
+            "operations": 24000,
+            "errors": 0,
+            "result_digest": "f07ecd668ec352480b82acf6fadda04c73c88a41798a0b553a80929f418689e9",
+            "latency_ms": {
+              "p50": 0.0187,
+              "p95": 0.0416,
+              "p99": 0.0604,
+              "p999": 0.1084
+            },
+            "allocations": null,
+            "wire_bytes": null,
+            "debug_task_ms": null,
+            "metadata": {
+              "blocks_decoded": 165000,
+              "blocks_skipped": 0,
+              "build_seconds": 0.548,
+              "compiler": "12.2.0",
+              "docs_scored": 189000,
+              "git_rev": "2a5d0ec",
+              "index_bytes": 8233548
+            }
+          },
+          "failure": null
+        },
+        {
+          "phase": "measurement",
+          "round": 2,
+          "started_unix_ms": 1797158360483,
+          "duration_seconds": 1.030503685,
+          "exit_code": 0,
+          "timed_out": false,
+          "resource": {
+            "cpu_seconds": 0.97,
+            "average_cpu_cores": 0.9412872696326166,
+            "peak_rss_bytes": 63070208,
+            "rss_gib_seconds": 0.04370516986085701,
+            "read_bytes": 0,
+            "write_bytes": 8245248,
+            "sample_count": 20
+          },
+          "output": {
+            "schema_version": 1,
+            "operations": 24000,
+            "errors": 0,
+            "result_digest": "f07ecd668ec352480b82acf6fadda04c73c88a41798a0b553a80929f418689e9",
+            "latency_ms": {
+              "p50": 0.0187,
+              "p95": 0.0413,
+              "p99": 0.063,
+              "p999": 0.1084
+            },
+            "allocations": null,
+            "wire_bytes": null,
+            "debug_task_ms": null,
+            "metadata": {
+              "blocks_decoded": 165000,
+              "blocks_skipped": 0,
+              "build_seconds": 0.514,
+              "compiler": "12.2.0",
+              "docs_scored": 189000,
+              "git_rev": "2a5d0ec",
+              "index_bytes": 8233548
+            }
+          },
+          "failure": null
+        },
+        {
+          "phase": "measurement",
+          "round": 3,
+          "started_unix_ms": 1797158363789,
+          "duration_seconds": 0.972551206,
+          "exit_code": 0,
+          "timed_out": false,
+          "resource": {
+            "cpu_seconds": 0.94,
+            "average_cpu_cores": 0.9665300852035548,
+            "peak_rss_bytes": 63098880,
+            "rss_gib_seconds": 0.040857763108341216,
+            "read_bytes": 0,
+            "write_bytes": 8245248,
+            "sample_count": 19
+          },
+          "output": {
+            "schema_version": 1,
+            "operations": 24000,
+            "errors": 0,
+            "result_digest": "f07ecd668ec352480b82acf6fadda04c73c88a41798a0b553a80929f418689e9",
+            "latency_ms": {
+              "p50": 0.0187,
+              "p95": 0.0396,
+              "p99": 0.0539,
+              "p999": 0.0802
+            },
+            "allocations": null,
+            "wire_bytes": null,
+            "debug_task_ms": null,
+            "metadata": {
+              "blocks_decoded": 165000,
+              "blocks_skipped": 0,
+              "build_seconds": 0.485,
+              "compiler": "12.2.0",
+              "docs_scored": 189000,
+              "git_rev": "2a5d0ec",
+              "index_bytes": 8233548
+            }
+          },
+          "failure": null
+        },
+        {
+          "phase": "measurement",
+          "round": 4,
+          "started_unix_ms": 1797158364766,
+          "duration_seconds": 1.068458812,
+          "exit_code": 0,
+          "timed_out": false,
+          "resource": {
+            "cpu_seconds": 0.98,
+            "average_cpu_cores": 0.9172089639708076,
+            "peak_rss_bytes": 63057920,
+            "rss_gib_seconds": 0.04548392846480942,
+            "read_bytes": 0,
+            "write_bytes": 8245248,
+            "sample_count": 21
+          },
+          "output": {
+            "schema_version": 1,
+            "operations": 24000,
+            "errors": 0,
+            "result_digest": "f07ecd668ec352480b82acf6fadda04c73c88a41798a0b553a80929f418689e9",
+            "latency_ms": {
+              "p50": 0.0176,
+              "p95": 0.0419,
+              "p99": 0.0645,
+              "p999": 0.3673
+            },
+            "allocations": null,
+            "wire_bytes": null,
+            "debug_task_ms": null,
+            "metadata": {
+              "blocks_decoded": 165000,
+              "blocks_skipped": 0,
+              "build_seconds": 0.516,
+              "compiler": "12.2.0",
+              "docs_scored": 189000,
+              "git_rev": "2a5d0ec",
+              "index_bytes": 8233548
+            }
+          },
+          "failure": null
+        }
+      ],
+      "aggregate": {
+        "operations": 24000,
+        "duration_seconds": 1.068458812,
+        "throughput_per_second": 22462.26034214223,
+        "cpu_seconds": 0.98,
+        "average_cpu_cores": 0.9412872696326166,
+        "peak_rss_bytes": 63066112,
+        "rss_gib_seconds": 0.04489003078392791,
+        "read_bytes": 0,
+        "write_bytes": 8245248,
+        "latency_ms": {
+          "p50": 0.0187,
+          "p95": 0.0416,
+          "p99": 0.063,
+          "p999": 0.1084
+        },
+        "allocations": null,
+        "wire_bytes": null,
+        "debug_task_ms": null,
+        "resource_cost": 0.0,
+        "resource_value_per_cost": 0.0,
+        "duration_relative_mad": 0.03552324766637802,
+        "resource_cost_relative_mad": 0.0
+      },
+      "eligible": true,
+      "disqualifications": [],
+      "resource_alerts": [],
+      "performance_index": 0.9678420154206189,
+      "efficiency_index": 1.0,
+      "score": 96.7842015420619
+    },
+    {
+      "candidate_id": "candidate-r15",
+      "name": "pidx round 15 (inline postings df<=4)",
+      "kind": "native_binary",
+      "revision": "dd851b4997b9c702e553dd9955c1cee9a4d73324",
+      "runtime": "gcc 12.2.0 -O3",
+      "executable_path": "<workdir>/build/pidx-compare",
+      "executable_sha256": "c72b2bea1b1a0f8a95f1c02867a0944139f9a995514ed12f7aff7925de6da425",
+      "runtime_artifacts": [],
+      "runs": [
+        {
+          "phase": "warmup",
+          "round": 0,
+          "started_unix_ms": 1797158355000,
+          "duration_seconds": 1.01172568,
+          "exit_code": 0,
+          "timed_out": false,
+          "resource": {
+            "cpu_seconds": 0.95,
+            "average_cpu_cores": 0.9389897071704257,
+            "peak_rss_bytes": 59412480,
+            "rss_gib_seconds": 0.03965794772710228,
+            "read_bytes": 0,
+            "write_bytes": 5750784,
+            "sample_count": 20
+          },
+          "output": {
+            "schema_version": 1,
+            "operations": 24000,
+            "errors": 0,
+            "result_digest": "f07ecd668ec352480b82acf6fadda04c73c88a41798a0b553a80929f418689e9",
+            "latency_ms": {
+              "p50": 0.0189,
+              "p95": 0.0426,
+              "p99": 0.057,
+              "p999": 0.1184
+            },
+            "allocations": null,
+            "wire_bytes": null,
+            "debug_task_ms": null,
+            "metadata": {
+              "blocks_decoded": 150000,
+              "blocks_skipped": 0,
+              "build_seconds": 0.462,
+              "compiler": "12.2.0",
+              "docs_scored": 189000,
+              "git_rev": "2a5d0ec",
+              "index_bytes": 5738588
+            }
+          },
+          "failure": null
+        },
+        {
+          "phase": "measurement",
+          "round": 0,
+          "started_unix_ms": 1797158357333,
+          "duration_seconds": 1.022672041,
+          "exit_code": 0,
+          "timed_out": false,
+          "resource": {
+            "cpu_seconds": 0.96,
+            "average_cpu_cores": 0.9387173614928228,
+            "peak_rss_bytes": 59195392,
+            "rss_gib_seconds": 0.040332525118988036,
+            "read_bytes": 0,
+            "write_bytes": 5750784,
+            "sample_count": 20
+          },
+          "output": {
+            "schema_version": 1,
+            "operations": 24000,
+            "errors": 0,
+            "result_digest": "f07ecd668ec352480b82acf6fadda04c73c88a41798a0b553a80929f418689e9",
+            "latency_ms": {
+              "p50": 0.0199,
+              "p95": 0.0434,
+              "p99": 0.0691,
+              "p999": 0.1009
+            },
+            "allocations": null,
+            "wire_bytes": null,
+            "debug_task_ms": null,
+            "metadata": {
+              "blocks_decoded": 150000,
+              "blocks_skipped": 0,
+              "build_seconds": 0.478,
+              "compiler": "12.2.0",
+              "docs_scored": 189000,
+              "git_rev": "2a5d0ec",
+              "index_bytes": 5738588
+            }
+          },
+          "failure": null
+        },
+        {
+          "phase": "measurement",
+          "round": 1,
+          "started_unix_ms": 1797158358360,
+          "duration_seconds": 1.03409933,
+          "exit_code": 0,
+          "timed_out": false,
+          "resource": {
+            "cpu_seconds": 0.99,
+            "average_cpu_cores": 0.9573548413381139,
+            "peak_rss_bytes": 59654144,
+            "rss_gib_seconds": 0.041396107583930974,
+            "read_bytes": 0,
+            "write_bytes": 5750784,
+            "sample_count": 20
+          },
+          "output": {
+            "schema_version": 1,
+            "operations": 24000,
+            "errors": 0,
+            "result_digest": "f07ecd668ec352480b82acf6fadda04c73c88a41798a0b553a80929f418689e9",
+            "latency_ms": {
+              "p50": 0.0201,
+              "p95": 0.0485,
+              "p99": 0.0675,
+              "p999": 0.0963
+            },
+            "allocations": null,
+            "wire_bytes": null,
+            "debug_task_ms": null,
+            "metadata": {
+              "blocks_decoded": 150000,
+              "blocks_skipped": 0,
+              "build_seconds": 0.484,
+              "compiler": "12.2.0",
+              "docs_scored": 189000,
+              "git_rev": "2a5d0ec",
+              "index_bytes": 5738588
+            }
+          },
+          "failure": null
+        },
+        {
+          "phase": "measurement",
+          "round": 2,
+          "started_unix_ms": 1797158361518,
+          "duration_seconds": 1.298497306,
+          "exit_code": 0,
+          "timed_out": false,
+          "resource": {
+            "cpu_seconds": 1.22,
+            "average_cpu_cores": 0.9395475788534289,
+            "peak_rss_bytes": 59736064,
+            "rss_gib_seconds": 0.055504275692043296,
+            "read_bytes": 0,
+            "write_bytes": 5750784,
+            "sample_count": 23
+          },
+          "output": {
+            "schema_version": 1,
+            "operations": 24000,
+            "errors": 0,
+            "result_digest": "f07ecd668ec352480b82acf6fadda04c73c88a41798a0b553a80929f418689e9",
+            "latency_ms": {
+              "p50": 0.0194,
+              "p95": 0.0429,
+              "p99": 0.0568,
+              "p999": 0.1251
+            },
+            "allocations": null,
+            "wire_bytes": null,
+            "debug_task_ms": null,
+            "metadata": {
+              "blocks_decoded": 150000,
+              "blocks_skipped": 0,
+              "build_seconds": 0.77,
+              "compiler": "12.2.0",
+              "docs_scored": 189000,
+              "git_rev": "2a5d0ec",
+              "index_bytes": 5738588
+            }
+          },
+          "failure": null
+        },
+        {
+          "phase": "measurement",
+          "round": 3,
+          "started_unix_ms": 1797158362822,
+          "duration_seconds": 0.961244269,
+          "exit_code": 0,
+          "timed_out": false,
+          "resource": {
+            "cpu_seconds": 0.94,
+            "average_cpu_cores": 0.9778991982733994,
+            "peak_rss_bytes": 59379712,
+            "rss_gib_seconds": 0.03790727969179154,
+            "read_bytes": 0,
+            "write_bytes": 5750784,
+            "sample_count": 19
+          },
+          "output": {
+            "schema_version": 1,
+            "operations": 24000,
+            "errors": 0,
+            "result_digest": "f07ecd668ec352480b82acf6fadda04c73c88a41798a0b553a80929f418689e9",
+            "latency_ms": {
+              "p50": 0.0186,
+              "p95": 0.0427,
+              "p99": 0.0572,
+              "p999": 0.0849
+            },
+            "allocations": null,
+            "wire_bytes": null,
+            "debug_task_ms": null,
+            "metadata": {
+              "blocks_decoded": 150000,
+              "blocks_skipped": 0,
+              "build_seconds": 0.468,
+              "compiler": "12.2.0",
+              "docs_scored": 189000,
+              "git_rev": "2a5d0ec",
+              "index_bytes": 5738588
+            }
+          },
+          "failure": null
+        },
+        {
+          "phase": "measurement",
+          "round": 4,
+          "started_unix_ms": 1797158365840,
+          "duration_seconds": 1.313765712,
+          "exit_code": 0,
+          "timed_out": false,
+          "resource": {
+            "cpu_seconds": 1.25,
+            "average_cpu_cores": 0.9514634067417342,
+            "peak_rss_bytes": 59682816,
+            "rss_gib_seconds": 0.05348856409856987,
+            "read_bytes": 0,
+            "write_bytes": 5750784,
+            "sample_count": 24
+          },
+          "output": {
+            "schema_version": 1,
+            "operations": 24000,
+            "errors": 0,
+            "result_digest": "f07ecd668ec352480b82acf6fadda04c73c88a41798a0b553a80929f418689e9",
+            "latency_ms": {
+              "p50": 0.0293,
+              "p95": 0.0735,
+              "p99": 0.1217,
+              "p999": 0.2897
+            },
+            "allocations": null,
+            "wire_bytes": null,
+            "debug_task_ms": null,
+            "metadata": {
+              "blocks_decoded": 150000,
+              "blocks_skipped": 0,
+              "build_seconds": 0.522,
+              "compiler": "12.2.0",
+              "docs_scored": 189000,
+              "git_rev": "2a5d0ec",
+              "index_bytes": 5738588
+            }
+          },
+          "failure": null
+        }
+      ],
+      "aggregate": {
+        "operations": 24000,
+        "duration_seconds": 1.03409933,
+        "throughput_per_second": 23208.602214257306,
+        "cpu_seconds": 0.99,
+        "average_cpu_cores": 0.9514634067417342,
+        "peak_rss_bytes": 59654144,
+        "rss_gib_seconds": 0.041396107583930974,
+        "read_bytes": 0,
+        "write_bytes": 5750784,
+        "latency_ms": {
+          "p50": 0.0199,
+          "p95": 0.0434,
+          "p99": 0.0675,
+          "p999": 0.1009
+        },
+        "allocations": null,
+        "wire_bytes": null,
+        "debug_task_ms": null,
+        "resource_cost": 0.0,
+        "resource_value_per_cost": 0.0,
+        "duration_relative_mad": 0.07045267208518552,
+        "resource_cost_relative_mad": 0.0
+      },
+      "eligible": true,
+      "disqualifications": [],
+      "resource_alerts": [],
+      "performance_index": 1.0,
+      "efficiency_index": 1.0,
+      "score": 100.0
+    }
+  ],
+  "winner": {
+    "candidate_id": "candidate-r15",
+    "score": 100.0,
+    "runner_up_candidate_id": "baseline-v160",
+    "runner_up_score": 96.7842015420619,
+    "margin_percent": 3.32264812510804
+  },
+  "outcome": "pass",
+  "reasons": []
+}
