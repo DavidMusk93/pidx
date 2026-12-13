@@ -310,3 +310,50 @@ Take-away for the next round: with the dictionary fixed, the profile
 moves back to `pidx_search` self-time (BM25 arithmetic + heap), which
 is where a distinctive design (lookup-table scoring, or a tighter
 top-k structure) has to go next.
+
+## Rounds 21-22 (v0.21.0): the digest gate caught an unsound prune
+
+### What the line profile actually said
+
+`gprof -l` on the query phase (synthetic, 3000 iters):
+
+| line | share | code |
+| --- | --- | --- |
+| 2431 | 2.9% | pivot: insertion sort of cursors by lower bound |
+| 2457-2462 | 7.8% | pivot: suffix-bound walk + prefix test |
+| 2461/2462 | 4.9% | pivot bounds |
+| 2049/2055 | 4.0% | `cursor_seek_to` inner loops |
+| **2552** | **2.3%** | `bm25_with_k` (the actual BM25 score) |
+| 1854 | 12.2% | `bm25_k` — a division computed for **every candidate** |
+
+So BM25 scoring was ~14% of query time; the rest was candidate
+generation bookkeeping. Two fixes: lazy `cand_k` (computed only for
+AND-matching candidates) and a gate on the pivot block.
+
+### The gate exposed a correctness bug
+
+Gating the pivot changed the result digest. Bisecting the two edits
+isolated the pivot: running it less often produced *different*
+top-10 lists, which is only possible if its termination was dropping
+real candidates. Shipped v0.19/v0.20 (and v0.9 onward, where the
+pivot entered) therefore ranked **unsoundly** for large-df terms.
+
+Neither oracle could see it: dst corpora are too small, and the
+auto_bench digest compares against our own baseline — which carried
+the same bug. **The digest gate needs an independent brute-force
+oracle; that is now the top item.**
+
+### Fix and cost
+
+The pivot is removed. Ranked search is the plain docid-merge AND,
+with bound skipping only where provably safe (single-term path).
+
+| variant | synthetic p50 | real p50 | correctness |
+| --- | --- | --- | --- |
+| with pivot (v0.20) | 0.423 ms | 0.0153 ms | **unsound** (drops hits) |
+| no pivot (v0.21) | 0.860 ms | 0.016 ms | sound |
+
+Recall@10 vs Tantivy is 0.9-1.0 in both, so the unsound version was
+not obviously wrong from the outside — exactly why the incident
+matters. Recovering the 2x needs *provable* block-max pruning, not
+a faster heuristic.
