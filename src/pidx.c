@@ -16,7 +16,7 @@
 #define PX_MAGIC "PIDX"
 #define PX_VERSION 2u /* final-state format; no legacy versions */
 #define PX_TERM_BLOCK 32u
-#define PX_POST_BLOCK 128u
+#define PX_POST_BLOCK 64u
 #define PX_POST_HDR 28u /* max_tf, normf, n, entry_len, occ_len, first, last */
 #define PX_TERM_MAX 64u
 #define PX_TERM_MIN 2u
