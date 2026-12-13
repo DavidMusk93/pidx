@@ -81,9 +81,9 @@
       "id": "candidate-r16",
       "name": "pidx round 16 (inline df<=16)",
       "kind": "native_binary",
-      "revision": "bef13ac12ebed1d449d149c6e0691c674999a369",
+      "revision": "493e6546fa5c296a7d5c00d45d893e13ea08d745",
       "runtime": "gcc 12.2.0 -O3",
-      "executable_sha256": "439127671b3b77acb61b5273c0f96d490853d53abdc531057293c429878fc781",
+      "executable_sha256": "d6ebdfa7cb7c24ca8b892b9da5e25f141ed43ef46feb9ee8bf8d0a03e7483a7c",
       "runtime_artifacts": [],
       "argv": [
         "<workdir>/build/pidx-compare",

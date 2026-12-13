@@ -2,13 +2,15 @@
 
 ## Verdict
 
-`baseline-v160` wins with score 100.000, ahead of `candidate-r16` by 48.326%.
+No decision is justified by this run.
+
+- top score margin 0.067% is below required 2.000%
 
 ## Evidence identity
 
 | Field | Value |
 | --- | --- |
-| Manifest SHA-256 | `6930394b31c1519db091e7833d9f4238c92b6d2226c9e99102ad31bc4a14cbf0` |
+| Manifest SHA-256 | `92e472fd1d6681b31bb33c56021b0ed92afd84fe6db70beec698ebaca180ada6` |
 | Scoring model | `resource-value-v1` |
 | Measurement | `linux-procfs-process-group-sampled-wait4-io-v1` |
 | Host | `benchmark-host` |
@@ -31,8 +33,8 @@ The score is `100 * performance_index^1.000 * efficiency_index^0.000`. Performan
 
 | Candidate | Eligible | Score | Throughput/s | CPU cores | Peak RSS MiB | RSS GiB-s | I/O MiB | Wire MiB | p99 ms | Cost |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `baseline-v160` | true | 100.000000 | 23154.616321 | 0.926282 | 60.078125 | 0.044202 | 7.863281 | - | 0.055800 | 0.000000 |
-| `candidate-r16` | true | 67.419075 | 15610.628059 | 0.935778 | 56.402344 | 0.061777 | 5.242188 | - | 0.060900 | 0.000000 |
+| `baseline-v160` | true | 99.933223 | 23621.062390 | 0.944744 | 60.085938 | 0.042672 | 7.863281 | - | 0.059700 | 0.000000 |
+| `candidate-r16` | true | 100.000000 | 23636.846446 | 0.935082 | 56.335938 | 0.039784 | 5.242188 | - | 0.059300 | 0.000000 |
 
 ## Findings
 
@@ -47,9 +49,9 @@ The score is `100 * performance_index^1.000 * efficiency_index^0.000`. Performan
 
 ### pidx round 16 (inline df<=16)
 
-- Revision: `bef13ac12ebed1d449d149c6e0691c674999a369`
+- Revision: `493e6546fa5c296a7d5c00d45d893e13ea08d745`
 - Runtime: `gcc 12.2.0 -O3`
-- Executable: `<workdir>/build/pidx-compare` (`439127671b3b77acb61b5273c0f96d490853d53abdc531057293c429878fc781`)
+- Executable: `<workdir>/build/pidx-compare` (`d6ebdfa7cb7c24ca8b892b9da5e25f141ed43ef46feb9ee8bf8d0a03e7483a7c`)
 - Runtime artifacts: 0 digest-verified files
 - Resource alerts: none
 - Disqualifications: none

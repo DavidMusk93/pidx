@@ -191,3 +191,26 @@ Adjudication (both receipts kept):
 
 The real win is storage: -29% index on code corpora with no
 ranking change, which also shrinks the ranked working set further.
+
+## Round 16 (v0.18.0): inline threshold 4 -> 16 (measured sweep)
+
+Threshold sweep on the real corpus:
+
+| T | index | p50 | p95 | build |
+| --- | --- | --- | --- | --- |
+| 4 | 5.74 MB | 0.0197 | 0.0537 | 0.46 |
+| 8 | 5.58 MB | 0.0197 | 0.0544 | 0.47 |
+| **16** | **5.49 MB** | 0.0200 | 0.0541 | 0.49 |
+| 32 | 5.44 MB | **0.0495** | **0.1074** | **0.91** |
+
+T=32 doubles build and 2.5x's latency: larger inline streams lose
+block-level skipping. T=16 keeps latency flat and takes a further
+4.4% off the index. A duplicate `PX_INLINE_MAX` define (last one
+silently winning) was found and removed while validating this.
+
+**Adjudication is honest about what was not won**: both corpora
+come back `inconclusive` on throughput (real 1.016 s vs 1.015 s;
+synthetic 13.13 s vs 13.02 s — inside noise). The win this round
+is **storage**: real-corpus index 8.05 MB -> **5.49 MB (-32%)**
+versus v0.16.0, with query latency unchanged and digests identical.
+Shipped as a storage win only; no throughput claim is made.
