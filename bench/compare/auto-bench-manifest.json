@@ -78,12 +78,12 @@
       "cwd": "<workdir>"
     },
     {
-      "id": "candidate-r5",
-      "name": "pidx perf round 5 (fused loop, blk_total gating, prefetch)",
+      "id": "candidate-r6",
+      "name": "pidx perf round 6 (WAND pivot advancement)",
       "kind": "native_binary",
-      "revision": "0fa81ad94ba884e2aceaba0bb7b9e05eaf213d52",
+      "revision": "f56e734cb486a4b5b2e5e106457e88601175c8ef",
       "runtime": "gcc 12.2.0 -O3",
-      "executable_sha256": "72e892eb679bbeef19461ee87e2eb4ecf21be207578a96abee2d1a21dba9b465",
+      "executable_sha256": "765eb51bca3e8ba78aadc5200459a0adec8a1b6793c7c9ca3b33e59e72618716",
       "runtime_artifacts": [],
       "argv": [
         "<workdir>/build/pidx-compare",

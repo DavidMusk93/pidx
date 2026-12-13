@@ -1795,33 +1795,6 @@ static uint32_t cursor_cur_doc(const pidx_reader *r, cursor_t *c) {
     return c->docs[c->pos];
 }
 
-/* Precise range bound: idf * max block-norm over the cursor's blocks
- * overlapping [lo,hi], scanning block headers only (no decode).
- * Blocks entirely before lo are stepped over; stops past hi. */
-static double cursor_range_ub(const pidx_reader *r, const cursor_t *c,
-                              uint32_t lo, uint32_t hi) {
-    uint64_t off = c->block_off;
-    float best = 0.0f;
-    while (off + PX_POST_HDR <= c->post_end) {
-        const uint8_t *hdr = r->base + off;
-        uint32_t norm_bits = px_get_u32le(hdr + 4);
-        uint32_t payload_len = px_get_u32le(hdr + 12) + px_get_u32le(hdr + 16);
-        uint32_t first = px_get_u32le(hdr + 20);
-        uint32_t last = px_get_u32le(hdr + 24);
-        if (last < lo) {
-            off += PX_POST_HDR + payload_len;
-            continue;
-        }
-        if (first > hi)
-            break;
-        float norm;
-        memcpy(&norm, &norm_bits, 4);
-        if (norm > best)
-            best = norm;
-        off += PX_POST_HDR + payload_len;
-    }
-    return c->idf * (double)best;
-}
 
 /* Block-max upper bound contribution of cursor c for a hypothetical
  * match at docid `cand` with the given document length. */
@@ -2154,16 +2127,16 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
                 break;
         }
 
-        /* WAND pivot: order cursors by current lower-bound doc; walk
-         * prefixes accumulating range upper bounds (each term's bound
-         * over [cur_lb, pivot_doc] via block headers). The first
-         * prefix whose bound exceeds theta pivots at its last term's
-         * doc P: every doc < P can only be contained in earlier terms
-         * and scores at most that prefix's pre-pivot bound (<= theta),
-         * so seek all pre-pivot cursors straight to P. If no prefix
-         * exceeds theta, no remaining doc can enter the top-k: stop.
-         * Bounds are over block-header maxima only (no decode), and
-         * skipping is sound by the standard WAND prefix argument. */
+        /* WAND pivot (classic form): order cursors by current doc;
+         * per-term bound = suffix-max score from its current block
+         * onward (valid for every remaining doc of that term, unlike
+         * range bounds which grow with the evaluated doc — the
+         * prefix argument needs doc-independent bounds). First
+         * prefix whose bound sum exceeds theta pivots at its term's
+         * doc P: every doc < P is absent from pivot-and-later terms
+         * (their current docs are >= P), so its score is at most the
+         * pre-pivot prefix sum (<= theta) — seek pre-pivot cursors
+         * straight to P. If no prefix exceeds theta, stop. */
         if (n_hits >= k && victim_lb != UINT32_MAX) {
             uint32_t ord[PX_MAX_QUERY_TERMS];
             uint32_t lbs[PX_MAX_QUERY_TERMS];
@@ -2189,23 +2162,36 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
                 lbs[b] = key_l;
             }
             int pivot = -1;
+            double prefix_ub = 0.0;
+            int bounds_ok = 1;
             for (uint32_t j = 0; j < nord; j++) {
-                /* prefix bound for pivot candidate lbs[j]: sum over
-                 * prefix terms of their max contribution to any doc
-                 * in [cur_lb_i, lbs[j]] (header scans only). */
-                double prefix_ub = 0.0;
-                for (uint32_t i = 0; i <= j; i++) {
-                    cursor_t *c = &s->cursors[ord[i]];
-                    prefix_ub += cursor_range_ub(r, c, lbs[i], lbs[j]);
+                cursor_t *c = &s->cursors[ord[j]];
+                if (!c->suf_cache) {
+                    term_meta_t m;
+                    m.df = 0;
+                    m.post_off = c->meta_post_off;
+                    m.post_len = c->meta_post_len;
+                    m.ordinal = c->ordinal;
+                    c->suf_cache = reader_term_suffix(r, c->ordinal, &m,
+                                                      &c->suf_nb, &s->metrics);
+                    if (!c->suf_cache) {
+                        bounds_ok = 0;
+                        break;
+                    }
                 }
+                if (c->blk_idx >= c->suf_nb) {
+                    bounds_ok = 0;
+                    break;
+                }
+                prefix_ub += c->idf * (double)c->suf_cache[c->blk_idx];
                 if (prefix_ub > theta) {
                     pivot = (int)j;
                     break;
                 }
             }
-            if (pivot < 0)
+            if (bounds_ok && pivot < 0)
                 break; /* no remaining doc can beat theta */
-            if (pivot > 0) {
+            if (bounds_ok && pivot > 0) {
                 uint32_t pdoc = lbs[pivot];
                 int advanced = 0;
                 for (int j = 0; j < pivot; j++) {
