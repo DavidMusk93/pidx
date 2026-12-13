@@ -17,6 +17,10 @@
 #define PX_VERSION 4u /* final-state format; no legacy versions */
 #define PX_TERM_BLOCK 32u
 #define PX_POST_BLOCK 64u
+#define PX_INLINE_MAX 4u
+#define PX_DF_INLINE 0x80000000u
+#define PX_INLINE_MAX 4u      /* df<=4 terms store raw postings inline */
+#define PX_DF_INLINE 0x80000000u /* df bit 31: inline postings */
 #define PX_POST_HDR 28u /* max_tf, normf, n, entry_len, occ_len, first, last */
 #define PX_TERM_MAX 64u
 #define PX_TERM_MIN 2u
@@ -971,6 +975,38 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
         bterm_t *term = sorted[t];
         post_off[t] = px_writer_tell(&w);
         occ_base[t] = posibuf.len;
+        if (term->n_posts <= PX_INLINE_MAX) {
+            block.len = 0;
+            for (uint32_t x = 0; x < term->n_posts; x++) {
+                bposting_t *post = &term->posts[x];
+                uint32_t prev_doc = x ? term->posts[x - 1].docid : 0;
+                uint8_t vb[10];
+                size_t vn = px_varint_put(vb, post->docid - prev_doc);
+                if (px_buf_push(&block, vb, vn) != 0)
+                    goto done;
+                vn = px_varint_put(vb, post->tf);
+                if (px_buf_push(&block, vb, vn) != 0)
+                    goto done;
+                vn = px_varint_put(vb, post->n_lines);
+                if (px_buf_push(&block, vb, vn) != 0)
+                    goto done;
+                uint64_t prev_line = 0, prev_seq = 0;
+                for (uint32_t li = 0; li < post->n_lines; li++) {
+                    vn = px_varint_put(vb, post->seqs[li] - prev_seq);
+                    prev_seq = post->seqs[li];
+                    if (px_buf_push(&block, vb, vn) != 0)
+                        goto done;
+                    vn = px_varint_put(vb, post->lines[li] - prev_line);
+                    prev_line = post->lines[li];
+                    if (px_buf_push(&block, vb, vn) != 0)
+                        goto done;
+                }
+            }
+            if (px_writer_write(&w, block.data, block.len) != 0)
+                goto done;
+            post_len[t] = px_writer_tell(&w) - post_off[t];
+            continue;
+        }
         uint32_t p = 0;
         while (p < term->n_posts) {
             uint32_t chunk = term->n_posts - p;
@@ -1091,7 +1127,9 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
             eh[0] = (uint8_t)shared;
             eh[1] = (uint8_t)suffix_len;
             uint8_t fx[16];
-            px_put_u32le(fx + 0, term->n_posts);
+            px_put_u32le(fx + 0, term->n_posts <= PX_INLINE_MAX
+                                     ? (term->n_posts | PX_DF_INLINE)
+                                     : term->n_posts);
             px_put_u32le(fx + 4, (uint32_t)post_off[base + x]);
             px_put_u32le(fx + 8, (uint32_t)post_len[base + x]);
             px_put_u32le(fx + 12, (uint32_t)occ_base[base + x]);
@@ -1225,6 +1263,7 @@ typedef struct {
     uint64_t post_off;
     uint64_t post_len;
     uint64_t occ_base; /* this term's start inside POSI */
+    int inline_postings; /* df<=PX_INLINE_MAX: raw stream at post_off */
     uint32_t ordinal;
 } term_meta_t;
 
@@ -1265,7 +1304,11 @@ static int decode_term_block_entry(const pidx_reader *r, uint32_t block_off,
             memcpy(buf + shared, p, suffix_len);
             *out_len = shared + suffix_len;
             p += suffix_len;
-            meta->df = px_get_u32le(p);
+            {
+                uint32_t dfraw = px_get_u32le(p);
+                meta->inline_postings = (dfraw & PX_DF_INLINE) ? 1 : 0;
+                meta->df = dfraw & ~PX_DF_INLINE;
+            }
             meta->post_off = px_get_u32le(p + 4);
             meta->post_len = px_get_u32le(p + 8);
             meta->occ_base = px_get_u32le(p + 12);
@@ -1654,6 +1697,8 @@ typedef struct {
     int active;
     double idf;
     uint32_t blk_idx;
+    int inline_term; /* postings came from the inline stream */
+    uint32_t inline_df;
     uint32_t max_tf_v2;
     const float *suf_cache;
     uint32_t suf_nb;
@@ -1777,7 +1822,95 @@ static double bm25_with_k(double idf, uint32_t tf, double k_norm) {
     return idf * (f * 2.2) / (f + k_norm);
 }
 
+/* Decode an inline posting stream (df <= PX_INLINE_MAX): varints of
+ * docid_delta, tf, nocc, then nocc x (seq_delta, line_delta).
+ * If occ_doc != UINT32_MAX, also collect occs for that docid. */
+static int inline_scan(const pidx_reader *r, const term_meta_t *meta,
+                       uint32_t *docs, uint32_t *tfs, uint32_t *noccs,
+                       uint32_t occ_doc, uint32_t *seqs_out,
+                       uint32_t *lines_out, uint32_t cap, uint32_t *n_out) {
+    const uint8_t *p = r->base + meta->post_off;
+    const uint8_t *end = p + meta->post_len;
+    uint32_t doc = 0;
+    if (n_out)
+        *n_out = 0;
+    for (uint32_t i = 0; i < meta->df; i++) {
+        uint64_t d = 0, tf = 0, nocc = 0;
+        size_t used;
+        used = px_varint_get(p, end, &d);
+        if (!used)
+            return -1;
+        p += used;
+        doc += (uint32_t)d;
+        used = px_varint_get(p, end, &tf);
+        if (!used)
+            return -1;
+        p += used;
+        used = px_varint_get(p, end, &nocc);
+        if (!used)
+            return -1;
+        p += used;
+        if (i < PX_INLINE_MAX) {
+            if (docs)
+                docs[i] = doc;
+            if (tfs)
+                tfs[i] = (uint32_t)tf;
+            if (noccs)
+                noccs[i] = (uint32_t)nocc;
+        }
+        uint64_t seq = 0, line = 0;
+        for (uint64_t k = 0; k < nocc; k++) {
+            uint64_t a = 0, b = 0;
+            used = px_varint_get(p, end, &a);
+            if (!used)
+                return -1;
+            p += used;
+            seq += a;
+            used = px_varint_get(p, end, &b);
+            if (!used)
+                return -1;
+            p += used;
+            line += b;
+            if (occ_doc == doc && n_out && seqs_out && *n_out < cap) {
+                seqs_out[*n_out] = (uint32_t)seq;
+                if (lines_out)
+                    lines_out[*n_out] = (uint32_t)line;
+                (*n_out)++;
+            }
+        }
+    }
+    return 0;
+}
+
 static int cursor_load_header(const pidx_reader *r, cursor_t *c) {
+    if (c->inline_term) {
+        /* Inline stream: decode all postings once into arrays, then the
+         * cursor behaves like a fully-decoded single block. */
+        term_meta_t m;
+        m.df = c->inline_df;
+        m.post_off = c->meta_post_off;
+        m.post_len = c->meta_post_len;
+        m.occ_base = 0;
+        m.inline_postings = 1;
+        m.ordinal = c->ordinal;
+        if (inline_scan(r, &m, c->docs, c->tfs, NULL, UINT32_MAX, NULL,
+                        NULL, 0, NULL) != 0) {
+            c->active = 0;
+            return -1;
+        }
+        c->n = m.df;
+        c->entry_len = 0;
+        c->payload_len = 0;
+        c->first_doc = m.df ? c->docs[0] : 0;
+        c->last_doc = m.df ? c->docs[m.df - 1] : 0;
+        c->pos = 0;
+        c->decoded = 1;
+        c->active = 1;
+        c->block_max_norm = 0.0f; /* bounds unused for inline terms */
+        if (c->metrics)
+            c->metrics->blocks_seen++;
+        return 0;
+    }
     if (c->block_off + PX_POST_HDR > c->post_end) {
         c->active = 0;
         return -1;
@@ -1837,6 +1970,10 @@ static int cursor_decode(const pidx_reader *r, cursor_t *c) {
 }
 
 static void cursor_advance_block(const pidx_reader *r, cursor_t *c) {
+    if (c->inline_term) {
+        c->active = 0;
+        return;
+    }
     c->blk_idx++;
     if (c->blk_total)
         (*c->blk_total)++;
@@ -2046,6 +2183,8 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
         c->meta_post_len = meta.post_len;
         c->metrics = &s->metrics;
         c->blk_total = &s->blk_total;
+        c->inline_term = meta.inline_postings;
+        c->inline_df = meta.df;
         s->metrics.terms_resolved++;
         if (cursor_load_header(r, c) != 0)
             return PIDX_OK;
@@ -2427,6 +2566,12 @@ static int decode_doc_occs(const pidx_reader *r, const term_meta_t *meta,
                            uint32_t *lines_out, uint32_t cap,
                            uint32_t *n_out) {
     *n_out = 0;
+    if (meta->inline_postings) {
+        if (inline_scan(r, meta, NULL, NULL, NULL, docid, seqs_out,
+                        lines_out, cap, n_out) != 0)
+            return -1;
+        return *n_out ? 1 : 0;
+    }
     uint64_t off = meta->post_off;
     uint64_t end = meta->post_off + meta->post_len;
     uint64_t occ_pos = meta->occ_base; /* this term's POSI start */
@@ -2606,6 +2751,11 @@ static int search_exact(pidx_reader *r, pidx_scratch *s, const char *query,
     c.block_off = meta.post_off;
     c.post_end = meta.post_off + meta.post_len;
     c.metrics = &s->metrics;
+    c.inline_term = meta.inline_postings;
+    c.inline_df = meta.df;
+    c.meta_post_off = meta.post_off;
+    c.meta_post_len = meta.post_len;
+    c.ordinal = meta.ordinal;
     if (cursor_load_header(r, &c) != 0)
         return PIDX_OK;
     uint32_t n_hits = 0;
@@ -2683,6 +2833,11 @@ static int search_phrase(pidx_reader *r, pidx_scratch *s, const char *query,
     c.block_off = metas[0].post_off;
     c.post_end = metas[0].post_off + metas[0].post_len;
     c.metrics = &s->metrics;
+    c.inline_term = metas[0].inline_postings;
+    c.inline_df = metas[0].df;
+    c.meta_post_off = metas[0].post_off;
+    c.meta_post_len = metas[0].post_len;
+    c.ordinal = metas[0].ordinal;
     if (cursor_load_header(r, &c) != 0) {
         free(occ);
         return PIDX_OK;
@@ -2947,6 +3102,53 @@ static int merge_add_posting(merge_ctx_t *ctx, uint32_t docid, uint32_t tf,
 /* Stream one segment term's postings into the merge accumulator. */
 static int merge_feed_term(merge_ctx_t *ctx, pidx_reader *r,
                            const term_meta_t *meta) {
+    if (meta->inline_postings) {
+        const uint8_t *p = r->base + meta->post_off;
+        const uint8_t *pend = p + meta->post_len;
+        uint32_t doc = 0;
+        uint32_t seqs_tmp2[PX_OCC_STORE_CAP], lines_tmp2[PX_OCC_STORE_CAP];
+        for (uint32_t i = 0; i < meta->df; i++) {
+            uint64_t d = 0, tf = 0, nocc = 0;
+            size_t used;
+            used = px_varint_get(p, pend, &d);
+            if (!used)
+                return -1;
+            p += used;
+            doc += (uint32_t)d;
+            used = px_varint_get(p, pend, &tf);
+            if (!used)
+                return -1;
+            p += used;
+            used = px_varint_get(p, pend, &nocc);
+            if (!used)
+                return -1;
+            p += used;
+            uint64_t seq = 0, line = 0;
+            uint32_t kept = 0;
+            for (uint64_t k = 0; k < nocc; k++) {
+                uint64_t a = 0, b = 0;
+                used = px_varint_get(p, pend, &a);
+                if (!used)
+                    return -1;
+                p += used;
+                seq += a;
+                used = px_varint_get(p, pend, &b);
+                if (!used)
+                    return -1;
+                p += used;
+                line += b;
+                if (kept < PX_OCC_STORE_CAP) {
+                    seqs_tmp2[kept] = (uint32_t)seq;
+                    lines_tmp2[kept] = (uint32_t)line;
+                    kept++;
+                }
+            }
+            if (merge_add_posting(ctx, doc, (uint32_t)tf, seqs_tmp2,
+                                  lines_tmp2, kept) != 0)
+                return -1;
+        }
+        return 0;
+    }
     uint64_t off = meta->post_off;
     uint64_t end = meta->post_off + meta->post_len;
     uint32_t lines_tmp[PX_MAX_POS];

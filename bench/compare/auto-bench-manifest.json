@@ -61,12 +61,12 @@
   },
   "candidates": [
     {
-      "id": "baseline-v140",
-      "name": "pidx v0.14.0 baseline (0a1cc7e)",
+      "id": "baseline-v160",
+      "name": "pidx v0.16.0 baseline (2a5d0ec)",
       "kind": "native_binary",
-      "revision": "0a1cc7e2cc4aa5cee91aa64ecf898b283954fadc",
+      "revision": "2a5d0ecec42d77402d99f9927992748fff592534",
       "runtime": "gcc 12.2.0 -O3",
-      "executable_sha256": "1ce5fffc6d413454aa59533d4d2162eac7e7b6f8a3ad7a9e704fb819cabdde71",
+      "executable_sha256": "2a144795053390fe5be3a04a32e398e553925295d4ca428ba81d4d9c63fa67a0",
       "runtime_artifacts": [],
       "argv": [
         "<workdir>/build/pidx-compare",
@@ -78,12 +78,12 @@
       "cwd": "<workdir>"
     },
     {
-      "id": "candidate-r14",
-      "name": "pidx round 14 (POSI split: occurrences out of POST)",
+      "id": "candidate-r15",
+      "name": "pidx round 15 (inline postings df<=4)",
       "kind": "native_binary",
-      "revision": "9d255023b0324d03c8bb9fa7ddcee2cebddadf23",
+      "revision": "2a5d0ecec42d77402d99f9927992748fff592534",
       "runtime": "gcc 12.2.0 -O3",
-      "executable_sha256": "056d981868d996b95bb7cc07cc2e93f1e1e55e3691876eefc9b69ab0ec066600",
+      "executable_sha256": "c72b2bea1b1a0f8a95f1c02867a0944139f9a995514ed12f7aff7925de6da425",
       "runtime_artifacts": [],
       "argv": [
         "<workdir>/build/pidx-compare",
