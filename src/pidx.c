@@ -1112,9 +1112,8 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
         px_put_u32le(lh, chunk);
         if (px_buf_push(&occbuf, lh, 4) != 0)
             goto done;
-        /* Block base posting offset: post_off is fully derivable
-         * within a block (off_i = off_{i-1} + len_{i-1}), measured
-         * contiguous on 100% of entries, so only the base is stored. */
+        /* Per-block posting base (kept for forward extension; the
+         * per-entry absolute offsets below are what lookups use). */
         px_put_u32le(lh, (uint32_t)post_off[base]);
         if (px_buf_push(&occbuf, lh, 4) != 0)
             goto done;
@@ -1131,23 +1130,21 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
             uint8_t eh[2];
             eh[0] = (uint8_t)shared;
             eh[1] = (uint8_t)suffix_len;
-            uint8_t fx[5];
-            uint8_t vb[10];
-            size_t vn;
+            /* Fixed-width entries (no varint on the lookup hot path):
+             * inline 12 B [df|flag][off][len] (occ_base is unused
+             * because inline terms carry their occs inside POST);
+             * block 16 B adds occ_base. */
+            uint8_t fx[16];
             px_put_u32le(fx, inl ? (term->n_posts | PX_DF_INLINE)
                                  : term->n_posts);
-            vn = px_varint_put(vb, post_len[base + x]);
+            px_put_u32le(fx + 4, (uint32_t)post_off[base + x]);
+            px_put_u32le(fx + 8, (uint32_t)post_len[base + x]);
+            if (!inl)
+                px_put_u32le(fx + 12, (uint32_t)occ_base[base + x]);
             if (px_buf_push(&occbuf, eh, 2) != 0 ||
                 px_buf_push(&occbuf, term->term + shared, suffix_len) != 0 ||
-                px_buf_push(&occbuf, fx, 4) != 0 ||
-                px_buf_push(&occbuf, vb, vn) != 0)
+                px_buf_push(&occbuf, fx, inl ? 12 : 16) != 0)
                 goto done;
-            if (!inl) {
-                /* occ_base only needed by the block (non-inline) path */
-                size_t vn2 = px_varint_put(vb, occ_base[base + x]);
-                if (px_buf_push(&occbuf, vb, vn2) != 0)
-                    goto done;
-            }
             prev = term->term;
             prev_len = term->len;
         }
@@ -1299,13 +1296,9 @@ static int decode_term_block_entry(const pidx_reader *r, uint32_t block_off,
     uint32_t cur_len = first_len;
     p += first_len;
     uint32_t n = px_get_u32le(p);
-    p += 4;
-    /* block base posting offset; post_off is derived by accumulation */
-    uint32_t run_off = px_get_u32le(p);
-    p += 4;
+    p += 8; /* n + per-block post base */
     if (x >= n)
         return -1;
-    uint32_t run_off_base = run_off;
     for (uint32_t i = 0; i <= x; i++) {
         if (p + 2 > end)
             return -1;
@@ -1315,53 +1308,26 @@ static int decode_term_block_entry(const pidx_reader *r, uint32_t block_off,
         if (p + suffix_len + 4 > end || shared > cur_len ||
             shared + suffix_len > PX_TERM_MAX)
             return -1;
-        if (i == x) {
-            memcpy(buf + shared, p, suffix_len);
-            *out_len = shared + suffix_len;
-            p += suffix_len;
-            uint32_t dfraw = px_get_u32le(p);
-            p += 4;
-            int inl = (dfraw & PX_DF_INLINE) ? 1 : 0;
-            uint64_t len_v = 0, occ_v = 0;
-            size_t used = px_varint_get(p, end, &len_v);
-            if (!used)
-                return -1;
-            p += used;
-            if (!inl) {
-                used = px_varint_get(p, end, &occ_v);
-                if (!used)
-                    return -1;
-            }
-            meta->inline_postings = inl;
-            meta->df = dfraw & ~PX_DF_INLINE;
-            meta->post_off = run_off;
-            meta->post_len = len_v;
-            meta->occ_base = occ_v;
-            meta->ordinal = 0; /* filled by caller */
-            (void)run_off_base;
-            buf[*out_len] = '\0';
-            return 0;
-        }
-        /* advance: reconstruct term and accumulate the offset */
         memcpy(buf + shared, p, suffix_len);
         cur_len = shared + suffix_len;
         buf[cur_len] = '\0';
         p += suffix_len;
         uint32_t dfraw = px_get_u32le(p);
-        p += 4;
-        uint64_t len_v = 0;
-        size_t used = px_varint_get(p, end, &len_v);
-        if (!used)
+        int inl = (dfraw & PX_DF_INLINE) ? 1 : 0;
+        uint32_t entlen = inl ? 12u : 16u;
+        if (p + entlen > end)
             return -1;
-        p += used;
-        if (!(dfraw & PX_DF_INLINE)) {
-            uint64_t occ_v = 0;
-            used = px_varint_get(p, end, &occ_v);
-            if (!used)
-                return -1;
-            p += used;
+        if (i == x) {
+            *out_len = cur_len;
+            meta->inline_postings = inl;
+            meta->df = dfraw & ~PX_DF_INLINE;
+            meta->post_off = px_get_u32le(p + 4);
+            meta->post_len = px_get_u32le(p + 8);
+            meta->occ_base = inl ? 0 : px_get_u32le(p + 12);
+            meta->ordinal = 0; /* filled by caller */
+            return 0;
         }
-        run_off += (uint32_t)len_v;
+        p += entlen;
     }
     return -1;
 }
@@ -1451,7 +1417,7 @@ static int ensure_term_index(pidx_reader *r) {
             nb++;
             pos += 4 + first_len;
             uint32_t n = px_get_u32le(r->base + pos);
-            pos += 8; /* n + block post base */
+            pos += 8; /* n + per-block post base */
             for (uint32_t x = 0; x < n; x++) {
                 if (pos + 2 > sec_end)
                     goto done;
@@ -1460,20 +1426,7 @@ static int ensure_term_index(pidx_reader *r) {
                 if (pos + 4 > sec_end)
                     goto done;
                 uint32_t dfraw = px_get_u32le(r->base + pos);
-                pos += 4;
-                uint64_t tv = 0;
-                size_t used =
-                    px_varint_get(r->base + pos, r->base + sec_end, &tv);
-                if (!used)
-                    goto done;
-                pos += used;
-                if (!(dfraw & PX_DF_INLINE)) {
-                    used = px_varint_get(r->base + pos, r->base + sec_end,
-                                         &tv);
-                    if (!used)
-                        goto done;
-                    pos += used;
-                }
+                pos += (dfraw & PX_DF_INLINE) ? 12u : 16u;
                 if (pos > sec_end)
                     goto done;
             }
@@ -3573,21 +3526,17 @@ int pidx_merge2(const char *const *segment_paths, uint32_t n_segments,
             uint8_t eh[2];
             eh[0] = (uint8_t)shared;
             eh[1] = (uint8_t)(mt->len - shared);
-            uint8_t fx[4];
-            uint8_t vb[10];
+            uint8_t fx[16];
             px_put_u32le(fx, inl ? ((uint32_t)mt->df | PX_DF_INLINE)
                                  : (uint32_t)mt->df);
-            size_t vn = px_varint_put(vb, mt->post_len);
+            px_put_u32le(fx + 4, (uint32_t)mt->post_off);
+            px_put_u32le(fx + 8, (uint32_t)mt->post_len);
+            if (!inl)
+                px_put_u32le(fx + 12, (uint32_t)mt->occ_base);
             if (px_writer_write(&w, eh, 2) != 0 ||
                 px_writer_write(&w, mt->term + shared, mt->len - shared) != 0 ||
-                px_writer_write(&w, fx, 4) != 0 ||
-                px_writer_write(&w, vb, vn) != 0)
+                px_writer_write(&w, fx, inl ? 12u : 16u) != 0)
                 goto done;
-            if (!inl) {
-                size_t vn2 = px_varint_put(vb, mt->occ_base);
-                if (px_writer_write(&w, vb, vn2) != 0)
-                    goto done;
-            }
             prev = mt->term;
             prev_len = mt->len;
         }

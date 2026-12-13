@@ -1,16 +1,19 @@
 {
   "engine": "pidx",
-  "docs": 20000,
-  "corpus_bytes": 69029413,
-  "build_seconds": 4.024,
-  "index_bytes": 31043332,
-  "open_median_us": 23.4,
-  "terms": 1249,
+  "docs": 924,
+  "corpus_bytes": 13697129,
+  "build_seconds": 0.462,
+  "index_bytes": 5487868,
+  "open_median_us": 56.4,
+  "terms": 44509,
   "queries": [
-    {"query": "term_99", "p50_us": 438.28, "p95_us": 568.99, "p99_us": 761.70, "median_us": 440.33, "rel_mad": 0.0136, "stable": true, "top10": [7042,8177,18695,19764,9485,10966,14603,14947,4315,9873], "metrics_per_query": {"blocks_seen": 516, "blocks_skipped": 149, "blocks_decoded": 437, "postings_decoded": 27968, "docs_scored": 1778, "suffix_terms_built_total": 3}},
-    {"query": "term100", "p50_us": 130.13, "p95_us": 162.17, "p99_us": 183.06, "median_us": 138.32, "rel_mad": 0.0022, "stable": true, "top10": [18058,11903,13924,7238,6522,8663,16693,5595,8960,11529], "metrics_per_query": {"blocks_seen": 103, "blocks_skipped": 71, "blocks_decoded": 32, "postings_decoded": 2048, "docs_scored": 2048, "suffix_terms_built_total": 0}},
-    {"query": "term_3", "p50_us": 382.67, "p95_us": 439.39, "p99_us": 539.16, "median_us": 422.01, "rel_mad": 0.0712, "stable": true, "top10": [10345,5345,11186,18806,15097,254,7262,5981,4927,9556], "metrics_per_query": {"blocks_seen": 525, "blocks_skipped": 376, "blocks_decoded": 524, "postings_decoded": 33536, "docs_scored": 2624, "suffix_terms_built_total": 1}},
-    {"query": "term_999", "p50_us": 424.88, "p95_us": 1290.92, "p99_us": 1714.13, "median_us": 434.18, "rel_mad": 0.0047, "stable": true, "top10": [18614,17023,18719,4466,12198,10567,1326,8461,18455,9608], "metrics_per_query": {"blocks_seen": 490, "blocks_skipped": 140, "blocks_decoded": 414, "postings_decoded": 26496, "docs_scored": 1728, "suffix_terms_built_total": 2}},
-    {"query": "term100 term_99", "p50_us": 1141.53, "p95_us": 1257.98, "p99_us": 1401.39, "median_us": 1152.87, "rel_mad": 0.0025, "stable": true, "top10": [9873,5595,18228,3706,10966,16880,12459,5472,11687,2363], "metrics_per_query": {"blocks_seen": 621, "blocks_skipped": 10, "blocks_decoded": 616, "postings_decoded": 39393, "docs_scored": 2117, "suffix_terms_built_total": 1}}
+    {"query": "pidx_builder_add_doc", "p50_us": 24.42, "p95_us": 38.95, "p99_us": 57.82, "median_us": 26.59, "rel_mad": 0.0115, "stable": true, "top10": [16,923,9,20], "metrics_per_query": {"blocks_seen": 9, "blocks_skipped": 0, "blocks_decoded": 7, "postings_decoded": 358, "docs_scored": 4, "suffix_terms_built_total": 0}},
+    {"query": "inverted_index", "p50_us": 12.36, "p95_us": 13.31, "p99_us": 51.36, "median_us": 13.03, "rel_mad": 0.0105, "stable": true, "top10": [923], "metrics_per_query": {"blocks_seen": 7, "blocks_skipped": 0, "blocks_decoded": 5, "postings_decoded": 258, "docs_scored": 1, "suffix_terms_built_total": 0}},
+    {"query": "search_json", "p50_us": 29.43, "p95_us": 43.93, "p99_us": 63.30, "median_us": 31.83, "rel_mad": 0.0034, "stable": true, "top10": [923,10,3], "metrics_per_query": {"blocks_seen": 12, "blocks_skipped": 0, "blocks_decoded": 11, "postings_decoded": 628, "docs_scored": 3, "suffix_terms_built_total": 0}},
+    {"query": "BM25", "p50_us": 0.59, "p95_us": 0.61, "p99_us": 0.73, "median_us": 0.67, "rel_mad": 0.0390, "stable": true, "top10": [923,16,9,20,10], "metrics_per_query": {"blocks_seen": 1, "blocks_skipped": 0, "blocks_decoded": 0, "postings_decoded": 0, "docs_scored": 5, "suffix_terms_built_total": 0}},
+    {"query": "tokenize", "p50_us": 1.04, "p95_us": 1.43, "p99_us": 2.11, "median_us": 1.24, "rel_mad": 0.0646, "stable": true, "top10": [649,653,645,923,16,628,664,650,629,323], "metrics_per_query": {"blocks_seen": 1, "blocks_skipped": 0, "blocks_decoded": 1, "postings_decoded": 17, "docs_scored": 17, "suffix_terms_built_total": 0}},
+    {"query": "merge_flush_block", "p50_us": 20.45, "p95_us": 35.06, "p99_us": 49.47, "median_us": 22.46, "rel_mad": 0.0029, "stable": true, "top10": [923,20], "metrics_per_query": {"blocks_seen": 7, "blocks_skipped": 0, "blocks_decoded": 6, "postings_decoded": 275, "docs_scored": 2, "suffix_terms_built_total": 0}},
+    {"query": "normalize_rel_path", "p50_us": 42.31, "p95_us": 69.55, "p99_us": 99.81, "median_us": 46.07, "rel_mad": 0.0097, "stable": true, "top10": [923,3,4,10], "metrics_per_query": {"blocks_seen": 14, "blocks_skipped": 0, "blocks_decoded": 13, "postings_decoded": 736, "docs_scored": 4, "suffix_terms_built_total": 0}},
+    {"query": "AppState", "p50_us": 8.85, "p95_us": 22.88, "p99_us": 24.51, "median_us": 10.12, "rel_mad": 0.0162, "stable": true, "top10": [44,56,54,41,53,10,43,58,6,5], "metrics_per_query": {"blocks_seen": 8, "blocks_skipped": 0, "blocks_decoded": 4, "postings_decoded": 157, "docs_scored": 27, "suffix_terms_built_total": 3}}
   ]
 }
