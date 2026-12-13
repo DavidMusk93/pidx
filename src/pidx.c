@@ -1562,6 +1562,7 @@ typedef struct {
     const float *suf_cache;
     uint32_t suf_nb;
     uint32_t ordinal;
+    uint64_t *blk_total;
     uint64_t meta_post_off;
     uint64_t meta_post_len;
     pidx_query_metrics_t *metrics;
@@ -1569,6 +1570,7 @@ typedef struct {
 
 struct pidx_scratch {
     pidx_query_metrics_t metrics;
+    uint64_t blk_total;
     cursor_t cursors[PX_MAX_QUERY_TERMS];
     uint32_t n_cursors;
     pidx_hit *hits;
@@ -1741,12 +1743,16 @@ static int cursor_decode(const pidx_reader *r, cursor_t *c) {
 
 static void cursor_advance_block(const pidx_reader *r, cursor_t *c) {
     c->blk_idx++;
+    if (c->blk_total)
+        (*c->blk_total)++;
     c->block_off += PX_POST_HDR + c->payload_len;
     if (c->block_off >= c->post_end) {
         c->active = 0;
         return;
     }
     cursor_load_header(r, c);
+    if (c->active)
+        __builtin_prefetch(r->base + c->block_off + PX_POST_HDR, 0, 1);
 }
 
 static int cursor_advance_posting(const pidx_reader *r, cursor_t *c) {
@@ -1953,6 +1959,7 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
         return PIDX_OK;
 
     /* resolve terms to cursors */
+    s->blk_total = 0;
     s->n_cursors = 0;
     for (uint32_t t = 0; t < n_terms; t++) {
         const char *term = (const char *)(tb->data + s->term_offs[t]);
@@ -1969,6 +1976,7 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
         c->meta_post_off = meta.post_off;
         c->meta_post_len = meta.post_len;
         c->metrics = &s->metrics;
+        c->blk_total = &s->blk_total;
         s->metrics.terms_resolved++;
         if (cursor_load_header(r, c) != 0)
             return PIDX_OK;
@@ -2060,11 +2068,14 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
          * exact next candidate — no block decode needed to find it. */
         uint32_t cand = UINT32_MAX;
         int any_active = 0;
+        int any_inactive = 0;
         uint32_t victim_lb = UINT32_MAX;
         for (uint32_t ci = 0; ci < s->n_cursors; ci++) {
             cursor_t *c = &s->cursors[ci];
-            if (!c->active)
+            if (!c->active) {
+                any_inactive = 1;
                 continue;
+            }
             any_active = 1;
             uint32_t d = (c->decoded && c->pos < c->n) ? c->docs[c->pos]
                                                        : c->first_doc;
@@ -2073,8 +2084,8 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
                 victim_lb = ci;
             }
         }
-        if (!any_active || cand == UINT32_MAX)
-            break;
+        if (!any_active || cand == UINT32_MAX || any_inactive)
+            break; /* AND impossible once any term exhausts */
 
         uint32_t cand_len;
         if (cand == last_cand_len_doc) {
@@ -2108,9 +2119,7 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
          * as blocks advance; theta only grows with new hits). */
         int suffix_check = 0;
         if (n_hits >= k) {
-            uint64_t blk_sig = 0;
-            for (uint32_t ci = 0; ci < s->n_cursors; ci++)
-                blk_sig += s->cursors[ci].blk_idx;
+            uint64_t blk_sig = s->blk_total;
             suffix_check = (blk_sig != last_suffix_sig ||
                             n_hits != last_suffix_hits);
             if (suffix_check) {
@@ -2211,20 +2220,27 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
         if (pruned)
             continue;
 
-        /* exact scoring pass for cand */
+        /* Fused scoring+advance pass: seek each cursor to cand,
+         * score and advance the matching ones in the same pass.
+         * Unmatched cursors stay put (their doc is > cand); matched
+         * ones move past cand, guaranteeing progress. */
         double score = 0.0;
         double cand_k = bm25_k(cand_len, avg_len);
         int all = 1;
         for (uint32_t ci = 0; ci < s->n_cursors; ci++) {
             cursor_t *c = &s->cursors[ci];
-            if (c->active)
-                cursor_seek_to(r, c, cand);
+            if (!c->active) {
+                all = 0;
+                continue;
+            }
+            cursor_seek_to(r, c, cand);
             /* seek guarantees decoded when active */
             if (!c->active || !c->decoded || c->docs[c->pos] != cand) {
                 all = 0;
-                break;
+                continue;
             }
             score += bm25_with_k(c->idf, c->tfs[c->pos], cand_k);
+            cursor_advance_posting(r, c);
         }
         if (all) {
             s->metrics.docs_scored++;
@@ -2261,12 +2277,6 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
                         worst = s->hits[x];
                 theta = (double)worst.score;
             }
-        }
-        /* advance every cursor sitting on cand */
-        for (uint32_t ci = 0; ci < s->n_cursors; ci++) {
-            cursor_t *c = &s->cursors[ci];
-            if (c->active && cursor_cur_doc(r, c) == cand)
-                cursor_advance_posting(r, c);
         }
     }
 
