@@ -3,3 +3,8 @@ build-filc/
 dist/
 *.pidx
 *.pgr
+bench/compare/corpus/
+bench/compare/tantivy-index/
+bench/compare/pidx-result.json
+bench/compare/tantivy-result.json
+bench/compare/tantivy-bench/target/

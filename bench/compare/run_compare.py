@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Run the tantivy comparison and emit a merged receipt.
+
+Protocol (mirrors bench/bench.c): same corpus files, same queries,
+3 rounds x 200 iterations, median + relMAD stability gate (0.10).
+Identity: git rev of this repo, compiler versions, CPU, corpus
+digest are recorded by the runners; this script merges their JSON
+fragments and computes recall overlap of top-10 docid sets (both
+engines add docs in sorted filename order, docid = insertion index).
+Renderers must not recompute candidate metrics — only overlap,
+which is a derived comparison statistic, computed here once.
+"""
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+HERE = Path(__file__).resolve().parent
+
+
+def run(cmd, **kw):
+    print("+", " ".join(cmd), flush=True)
+    return subprocess.run(cmd, check=True, **kw)
+
+
+def main() -> int:
+    corpus = HERE / "corpus"
+    n_docs = int(sys.argv[1]) if len(sys.argv) > 1 else 20000
+    if not (corpus / "file00000.txt").exists():
+        run(["python3", str(HERE / "gen_corpus.py"), str(corpus), str(n_docs)])
+
+    # pidx side (already-built binary expected via make, else build it)
+    pidx_bin = ROOT / "build" / "pidx-compare"
+    if not pidx_bin.exists():
+        run(["make", "-C", str(ROOT), "build/pidx-compare"])
+    pidx_json = HERE / "pidx-result.json"
+    run([str(pidx_bin), str(corpus), str(pidx_json)])
+
+    # tantivy side
+    tantivy_bin = HERE / "tantivy-bench" / "target" / "release" / "tantivy-bench"
+    if not tantivy_bin.exists():
+        run(["cargo", "build", "--release", "--manifest-path",
+             str(HERE / "tantivy-bench" / "Cargo.toml")])
+    tantivy_json = HERE / "tantivy-result.json"
+    idx_dir = HERE / "tantivy-index"
+    run([str(tantivy_bin), str(corpus), str(tantivy_json), str(idx_dir)])
+
+    pidx = json.loads(pidx_json.read_text())
+    tantivy = json.loads(tantivy_json.read_text())
+
+    def by_query(data):
+        return {q["query"]: q for q in data["queries"]}
+
+    pq, tq = by_query(pidx), by_query(tantivy)
+    rows = []
+    for name in pq:
+        p, t = pq[name], tq[name]
+        pset, tset = set(p["top10"]), set(t["top10"])
+        denom = max(1, min(len(pset), len(tset)))
+        rows.append({
+            "query": name,
+            "pidx_median_us": p["median_us"],
+            "tantivy_median_us": t["median_us"],
+            "pidx_p95_us": p["p95_us"],
+            "tantivy_p95_us": t["p95_us"],
+            "speedup_median_x": round(t["median_us"] / max(p["median_us"], 1e-9), 2),
+            "pidx_stable": p["stable"],
+            "tantivy_stable": t["stable"],
+            "recall_at_10_vs_tantivy": round(len(pset & tset) / denom, 3),
+            "pidx_top10": p["top10"],
+            "tantivy_top10": t["top10"],
+        })
+
+    rev = subprocess.run(
+        ["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"],
+        capture_output=True, text=True, check=True).stdout.strip()
+    receipt = {
+        "schema": "pidx-compare-receipt.v1",
+        "git_rev": rev,
+        "corpus": {"docs": pidx["docs"], "bytes": pidx["corpus_bytes"]},
+        "pidx": {k: pidx[k] for k in ("build_seconds", "index_bytes", "terms")},
+        "tantivy": {
+            "version": tantivy["tantivy_version"],
+            "writer_threads": tantivy["writer_threads"],
+            "distinct_terms_approx": tantivy["distinct_terms_approx"],
+            "build_seconds": tantivy["build_seconds"],
+            "index_bytes": tantivy["index_bytes"],
+        },
+        "queries": rows,
+        "generated_at_unix": int(time.time()),
+    }
+    out = HERE / "comparison-receipt.json"
+    out.write_text(json.dumps(receipt, indent=2))
+    print(f"receipt: {out}")
+    for r in rows:
+        print(f"{r['query']:<18} pidx={r['pidx_median_us']:8.1f}us "
+              f"tantivy={r['tantivy_median_us']:8.1f}us "
+              f"speedup={r['speedup_median_x']}x recall@10={r['recall_at_10_vs_tantivy']}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

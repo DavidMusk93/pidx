@@ -61,8 +61,8 @@ Or use the prebuilt release bundle (Zig LLVM / `zig cc`):
 ```sh
 curl -sLO https://github.com/DavidMusk93/pidx/releases/download/v0.1.0/pidx-v0.1.0-linux-x86_64.tar.gz
 tar -xzf pidx-v0.1.0-linux-x86_64.tar.gz
-cc -O3 your_app.c -Ipidx-v0.3.0-linux-x86_64/include \
-   pidx-v0.3.0-linux-x86_64/lib/libpidx.a -lm -pthread
+cc -O3 your_app.c -Ipidx-v0.4.0-linux-x86_64/include \
+   pidx-v0.4.0-linux-x86_64/lib/libpidx.a -lm -pthread
 ```
 
 Query modes (`pidx_search_mode`): `bm25` (view-expansion AND,
@@ -116,6 +116,7 @@ needs its own `pidx_scratch`. No globals, no background threads.
 | `tests/dst.c` | Deterministic tests vs brute-force oracles |
 | `bench/bench.c` | Synthetic-corpus benchmark (see `docs/benchmark.md`) |
 | `docs/format.md`, `docs/graph.md` | Format spec and the graph-library decision |
+| `docs/comparison-tantivy.md` | Same-corpus comparison vs Tantivy 0.22.1 (receipt-rendered) |
 
 Limits (v1): single-segment build holds postings in RAM; build
 concurrently with `pidx_builder_new2` segments + `pidx_merge` for

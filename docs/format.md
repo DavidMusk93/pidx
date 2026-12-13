@@ -1,4 +1,4 @@
-# pidx wire format v2 (reader also accepts v1)
+# pidx wire format v3 (reader also accepts v1/v2)
 
 One immutable file per snapshot. All integers little-endian. Sections
 are 8-byte aligned; a directory after the last section lists them;
@@ -36,13 +36,18 @@ the block. The reader builds a block directory at open (offsets +
 first-term slices) and binary-searches it; lookup decodes at most one
 32-term block.
 
-POST blocks (≤128 postings), v2 header 24 B = `u32 max_tf,
-f32 block_max_norm, u32 n, u32 payload_len, u32 first_docid,
-u32 last_docid` (v1 files: 20 B without max_tf/norm order swap —
-readers branch on the header version). Payload entries:
-`varint docid_delta, varint tf, varint n_occ`, then per occurrence
-`varint seq_delta, varint line_delta` (seq = raw-token ordinal in
-the doc, used for phrase adjacency; v1 stored line deltas only).
+POST blocks (≤128 postings), v3 header 28 B = `u32 max_tf,
+f32 block_max_norm, u32 n, u32 entry_len, u32 occ_len,
+u32 first_docid, u32 last_docid`. Payload = entries section
+(`varint docid_delta, varint tf, varint n_occ` per posting)
+followed by a separate occurrences section (`varint seq_delta,
+varint line_delta` per stored occurrence; seq = raw-token ordinal,
+used for phrase adjacency). Splitting entries from occurrences
+lets scoring paths decode docid/tf without touching occurrence
+bytes. v2 files interleave both in one payload (24 B header);
+v1 stores line deltas only (20 B header) — readers branch on the
+header version. Stored occurrences are capped at 16 per posting
+(tf remains exact; phrase counts saturate at the cap).
 `block_max_norm` is the maximum BM25 tf-normalization
 `tf·(k1+1)/(tf + k1·(1−b + b·dl/avg))` over the block, computed at
 build time with true document lengths. Query upper bound for any doc

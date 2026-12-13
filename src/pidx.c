@@ -13,14 +13,16 @@
 #include <pthread.h>
 
 #define PX_MAGIC "PIDX"
-#define PX_VERSION 2u
+#define PX_VERSION 3u
 #define PX_TERM_BLOCK 32u
 #define PX_POST_BLOCK 128u
 #define PX_POST_HDR1 20u /* v1: normf, n, byte_len, first, last */
 #define PX_POST_HDR2 24u /* v2: max_tf, normf, n, byte_len, first, last */
+#define PX_POST_HDR3 28u /* v3: max_tf, normf, n, entry_len, occ_len, first, last */
 #define PX_TERM_MAX 64u
 #define PX_TERM_MIN 2u
 #define PX_MAX_POS 64u
+#define PX_OCC_STORE_CAP 16u /* stored occ pairs per posting cap */
 #define PX_DOC_ENTRY 20u
 #define PX_MAX_QUERY_TERMS 64u
 
@@ -85,9 +87,37 @@ struct pidx_builder {
     uint8_t *deleted; /* bitmap over local docids, grown on demand */
     uint32_t deleted_cap_docs;
     uint32_t n_deleted;
+    /* arena for posting occ arrays + reused per-doc tokenize buffers */
+    struct arena_chunk {
+        struct arena_chunk *next;
+        size_t used, cap;
+        uint8_t data[];
+    } *arena_head;
+    px_buf_t scratch_lower;
+    void *scratch_toks; /* tok_t array, defined below */
+    uint32_t scratch_toks_cap;
 };
 
-static int bterm_push_posting(bterm_t *t, uint32_t docid, uint32_t tf,
+static void *builder_arena_alloc(pidx_builder *b, size_t bytes) {
+    bytes = (bytes + 7u) & ~(size_t)7u;
+    struct arena_chunk *ch = b->arena_head;
+    if (!ch || ch->used + bytes > ch->cap) {
+        size_t cap = bytes > (1u << 20) ? bytes : (1u << 20);
+        ch = (struct arena_chunk *)malloc(sizeof *ch + cap);
+        if (!ch)
+            return NULL;
+        ch->next = b->arena_head;
+        ch->used = 0;
+        ch->cap = cap;
+        b->arena_head = ch;
+    }
+    void *p = ch->data + ch->used;
+    ch->used += bytes;
+    return p;
+}
+
+static int bterm_push_posting(pidx_builder *b, bterm_t *t, uint32_t docid,
+                              uint32_t tf,
                               const uint32_t *seqs, const uint32_t *lines,
                               uint32_t n_lines) {
     if (t->n_posts == t->cap_posts) {
@@ -105,15 +135,13 @@ static int bterm_push_posting(bterm_t *t, uint32_t docid, uint32_t tf,
     post->lines = NULL;
     post->seqs = NULL;
     if (n_lines) {
-        post->lines = (uint32_t *)malloc(n_lines * sizeof(uint32_t));
-        post->seqs = (uint32_t *)malloc(n_lines * sizeof(uint32_t));
-        if (!post->lines || !post->seqs) {
-            free(post->lines);
-            free(post->seqs);
-            post->lines = NULL;
-            post->seqs = NULL;
+        /* one arena block for both arrays (lines then seqs) */
+        uint32_t *pool = (uint32_t *)builder_arena_alloc(
+            b, (size_t)n_lines * 2 * sizeof(uint32_t));
+        if (!pool)
             return PIDX_ERR_NOMEM;
-        }
+        post->lines = pool;
+        post->seqs = pool + n_lines;
         memcpy(post->lines, lines, n_lines * sizeof(uint32_t));
         memcpy(post->seqs, seqs, n_lines * sizeof(uint32_t));
     }
@@ -368,9 +396,10 @@ int pidx_builder_add_doc(pidx_builder *b, const char *path, uint32_t path_len,
         b->cap_docs = ncap;
     }
 
-    px_buf_t lower = {0};
-    tok_t *toks = NULL;
-    uint32_t n_toks = 0, cap_toks = 0;
+    px_buf_t *lowerp = &b->scratch_lower;
+    lowerp->len = 0;
+    tok_t *toks = (tok_t *)b->scratch_toks;
+    uint32_t n_toks = 0, cap_toks = b->scratch_toks_cap;
     uint32_t line = 1;
     uint32_t seq = 0;
     size_t i = 0;
@@ -390,14 +419,14 @@ int pidx_builder_add_doc(pidx_builder *b, const char *path, uint32_t path_len,
         while (i < text_len && px_is_token_char((unsigned char)text[i]) &&
                text[i] != '\n')
             i++;
-        rc = emit_token_views(b, &lower, &toks, &n_toks, &cap_toks,
+        rc = emit_token_views(b, lowerp, &toks, &n_toks, &cap_toks,
                               text + start, i - start, line, seq);
         seq++;
         if (rc != PIDX_OK)
             break;
     }
     for (uint32_t t = 0; rc == PIDX_OK && t < n_toks; t++)
-        toks[t].s = (const char *)(lower.data + (uintptr_t)toks[t].s);
+        toks[t].s = (const char *)(lowerp->data + (uintptr_t)toks[t].s);
 
     uint32_t doc_tokens = 0;
     if (rc == PIDX_OK && n_toks > 1)
@@ -413,9 +442,11 @@ int pidx_builder_add_doc(pidx_builder *b, const char *path, uint32_t path_len,
             while (run_end < n_toks && toks[run_end].len == toks[t].len &&
                    memcmp(toks[run_end].s, toks[t].s, toks[t].len) == 0)
                 run_end++;
+            uint32_t occ_total = 0;
             for (uint32_t x = t; x < run_end; x++) {
                 if (toks[x].seq != last_seq) {
-                    if (n_lines < PX_MAX_POS) {
+                    occ_total++;
+                    if (n_lines < PX_OCC_STORE_CAP) {
                         lines_tmp[n_lines] = toks[x].line;
                         seqs_tmp[n_lines] = toks[x].seq;
                         n_lines++;
@@ -423,23 +454,26 @@ int pidx_builder_add_doc(pidx_builder *b, const char *path, uint32_t path_len,
                     last_seq = toks[x].seq;
                 }
             }
+            (void)occ_total;
             bterm_t *term = builder_term(b, toks[t].s, toks[t].len, 1);
             if (!term) {
                 rc = PIDX_ERR_NOMEM;
                 break;
             }
             /* tf counts distinct occurrences (views of one raw token
-             * share a seq and must not inflate tf) */
-            rc = bterm_push_posting(term, docid, n_lines, seqs_tmp, lines_tmp,
-                                    n_lines);
+             * share a seq and must not inflate tf); stored occ pairs
+             * are capped at PX_OCC_STORE_CAP for size. */
+            rc = bterm_push_posting(b, term, docid, occ_total, seqs_tmp,
+                                    lines_tmp, n_lines);
             if (rc != PIDX_OK)
                 break;
-            doc_tokens += n_lines;
+            doc_tokens += occ_total;
             t = run_end;
         }
     }
-    free(toks);
-    px_buf_free(&lower);
+    b->scratch_toks = toks;
+    b->scratch_toks_cap = cap_toks;
+    /* lower buffer and toks array are builder-owned scratch, reused */
     if (rc != PIDX_OK)
         return rc;
 
@@ -467,15 +501,22 @@ void pidx_builder_free(pidx_builder *b) {
     if (b->terms) {
         for (uint32_t i = 0; i < b->table_size; i++) {
             if (b->terms[i].term) {
-                for (uint32_t p = 0; p < b->terms[i].n_posts; p++) {
-                    free(b->terms[i].posts[p].lines);
-                    free(b->terms[i].posts[p].seqs);
-                }
+                /* occ arrays live in the arena (freed below) */
                 free(b->terms[i].posts);
                 free(b->terms[i].term);
             }
         }
     }
+    {
+        struct arena_chunk *ch = b->arena_head;
+        while (ch) {
+            struct arena_chunk *next = ch->next;
+            free(ch);
+            ch = next;
+        }
+    }
+    px_buf_free(&b->scratch_lower);
+    free(b->scratch_toks);
     free(b->terms);
     free(b->docs);
     free(b->deleted);
@@ -492,6 +533,7 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
     bterm_t **sorted = NULL;
     uint64_t *post_off = NULL, *post_len = NULL;
     px_buf_t block = {0};
+    px_buf_t occbuf = {0};
 
     uint32_t n_terms = 0;
     for (uint32_t i = 0; i < b->table_size; i++)
@@ -557,6 +599,7 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
             if (chunk > PX_POST_BLOCK)
                 chunk = PX_POST_BLOCK;
             block.len = 0;
+            occbuf.len = 0;
             float block_max_norm = 0.0f;
             uint32_t block_max_tf = 0;
             {
@@ -595,15 +638,15 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
                 for (uint32_t li = 0; li < post->n_lines; li++) {
                     vn = px_varint_put(vb, post->seqs[li] - prev_seq);
                     prev_seq = post->seqs[li];
-                    if (px_buf_push(&block, vb, vn) != 0)
+                    if (px_buf_push(&occbuf, vb, vn) != 0)
                         goto done;
                     vn = px_varint_put(vb, post->lines[li] - prev_line);
                     prev_line = post->lines[li];
-                    if (px_buf_push(&block, vb, vn) != 0)
+                    if (px_buf_push(&occbuf, vb, vn) != 0)
                         goto done;
                 }
             }
-            uint8_t hdr[PX_POST_HDR2];
+            uint8_t hdr[PX_POST_HDR3];
             {
                 uint32_t norm_bits;
                 memcpy(&norm_bits, &block_max_norm, 4);
@@ -612,10 +655,12 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
             }
             px_put_u32le(hdr + 8, chunk);
             px_put_u32le(hdr + 12, (uint32_t)block.len);
-            px_put_u32le(hdr + 16, term->posts[p].docid);
-            px_put_u32le(hdr + 20, term->posts[p + chunk - 1].docid);
+            px_put_u32le(hdr + 16, (uint32_t)occbuf.len);
+            px_put_u32le(hdr + 20, term->posts[p].docid);
+            px_put_u32le(hdr + 24, term->posts[p + chunk - 1].docid);
             if (px_writer_write(&w, hdr, sizeof hdr) != 0 ||
-                px_writer_write(&w, block.data, block.len) != 0)
+                px_writer_write(&w, block.data, block.len) != 0 ||
+                px_writer_write(&w, occbuf.data, occbuf.len) != 0)
                 goto done;
             p += chunk;
         }
@@ -713,6 +758,7 @@ done:
     free(post_len);
     free(sorted);
     px_buf_free(&block);
+    px_buf_free(&occbuf);
     pidx_builder_free(b);
     return rc;
 }
@@ -909,7 +955,7 @@ pidx_reader *pidx_open(const char *path, uint32_t flags, int *err) {
     {
         px_header_t hdr;
         if (px_header_unpack(&hdr, r->base, r->map_len, PX_MAGIC) != 0 ||
-            (hdr.version != 1 && hdr.version != PX_VERSION) ||
+            (hdr.version != 1 && hdr.version != 2 && hdr.version != PX_VERSION) ||
             hdr.header_len != PX_HEADER_LEN ||
             hdr.section_count == 0 || hdr.section_count > PX_MAX_SECTIONS ||
             hdr.total_len + 4 != r->map_len ||
@@ -920,7 +966,7 @@ pidx_reader *pidx_open(const char *path, uint32_t flags, int *err) {
             goto done;
         }
         r->version = hdr.version;
-        r->post_hdr_len = hdr.version >= 2 ? PX_POST_HDR2 : PX_POST_HDR1;
+        r->post_hdr_len = hdr.version >= 3 ? PX_POST_HDR3 : (hdr.version == 2 ? PX_POST_HDR2 : PX_POST_HDR1);
         r->n_secs = hdr.section_count;
         r->doc_count = hdr.field_a;
         r->term_count = hdr.field_b;
@@ -1143,7 +1189,8 @@ typedef struct {
     uint64_t post_end;
     float block_max_norm;
     uint32_t n;
-    uint32_t payload_len;
+    uint32_t payload_len; /* total block payload (entries+occs) */
+    uint32_t entry_len;   /* v3: entries-only prefix length */
     uint32_t first_doc, last_doc;
     uint32_t docs[PX_POST_BLOCK];
     uint32_t tfs[PX_POST_BLOCK];
@@ -1216,8 +1263,14 @@ static const float *reader_term_suffix(pidx_reader *r, uint32_t ordinal,
     uint64_t off = meta->post_off;
     uint64_t end = meta->post_off + meta->post_len;
     while (off + r->post_hdr_len <= end) {
-        uint32_t poff = r->version >= 2 ? 12 : 8;
-        uint32_t payload_len = px_get_u32le(r->base + off + poff);
+        uint32_t payload_len;
+        if (r->version >= 3)
+            payload_len = px_get_u32le(r->base + off + 12) +
+                          px_get_u32le(r->base + off + 16);
+        else if (r->version == 2)
+            payload_len = px_get_u32le(r->base + off + 12);
+        else
+            payload_len = px_get_u32le(r->base + off + 8);
         nb++;
         off += r->post_hdr_len + payload_len;
     }
@@ -1229,9 +1282,15 @@ static const float *reader_term_suffix(pidx_reader *r, uint32_t ordinal,
     uint32_t i = 0;
     off = meta->post_off;
     while (off + r->post_hdr_len <= end) {
-        uint32_t poff = r->version >= 2 ? 12 : 8;
+        uint32_t payload_len;
+        if (r->version >= 3)
+            payload_len = px_get_u32le(r->base + off + 12) +
+                          px_get_u32le(r->base + off + 16);
+        else if (r->version == 2)
+            payload_len = px_get_u32le(r->base + off + 12);
+        else
+            payload_len = px_get_u32le(r->base + off + 8);
         uint32_t noff = r->version >= 2 ? 4 : 0;
-        uint32_t payload_len = px_get_u32le(r->base + off + poff);
         uint32_t bits = px_get_u32le(r->base + off + noff);
         memcpy(&arr[i++], &bits, 4);
         off += r->post_hdr_len + payload_len;
@@ -1267,12 +1326,22 @@ static int cursor_load_header(const pidx_reader *r, cursor_t *c) {
         return -1;
     }
     const uint8_t *p = r->base + c->block_off;
-    if (r->version >= 2) {
+    if (r->version >= 3) {
+        uint32_t bits = px_get_u32le(p + 4);
+        memcpy(&c->block_max_norm, &bits, 4);
+        c->max_tf_v2 = px_get_u32le(p + 0);
+        c->n = px_get_u32le(p + 8);
+        c->entry_len = px_get_u32le(p + 12);
+        c->payload_len = c->entry_len + px_get_u32le(p + 16);
+        c->first_doc = px_get_u32le(p + 20);
+        c->last_doc = px_get_u32le(p + 24);
+    } else if (r->version >= 2) {
         uint32_t bits = px_get_u32le(p + 4);
         memcpy(&c->block_max_norm, &bits, 4);
         c->max_tf_v2 = px_get_u32le(p + 0);
         c->n = px_get_u32le(p + 8);
         c->payload_len = px_get_u32le(p + 12);
+        c->entry_len = c->payload_len;
         c->first_doc = px_get_u32le(p + 16);
         c->last_doc = px_get_u32le(p + 20);
     } else {
@@ -1281,6 +1350,7 @@ static int cursor_load_header(const pidx_reader *r, cursor_t *c) {
         c->max_tf_v2 = 0;
         c->n = px_get_u32le(p + 4);
         c->payload_len = px_get_u32le(p + 8);
+        c->entry_len = c->payload_len;
         c->first_doc = px_get_u32le(p + 12);
         c->last_doc = px_get_u32le(p + 16);
     }
@@ -1296,7 +1366,7 @@ static int cursor_decode(const pidx_reader *r, cursor_t *c) {
     if (c->decoded)
         return 0;
     const uint8_t *p = r->base + c->block_off + r->post_hdr_len;
-    const uint8_t *end = p + c->payload_len;
+    const uint8_t *end = p + c->entry_len;
     uint64_t doc = 0;
     for (uint32_t i = 0; i < c->n; i++) {
         uint64_t delta = 0, tf = 0, npos = 0;
@@ -1314,7 +1384,7 @@ static int cursor_decode(const pidx_reader *r, cursor_t *c) {
         if (!used)
             return -1;
         p += used;
-        uint64_t skips = (r->version >= 2) ? npos * 2 : npos;
+        uint64_t skips = (r->version == 2) ? npos * 2 : (r->version == 1 ? npos : 0);
         for (uint64_t x = 0; x < skips; x++) {
             uint64_t skip = 0;
             used = px_varint_get(p, end, &skip);
@@ -1362,6 +1432,47 @@ static uint32_t cursor_cur_doc(const pidx_reader *r, cursor_t *c) {
     return c->docs[c->pos];
 }
 
+/* Precise range bound: idf * max block-norm over the cursor's blocks
+ * overlapping [lo,hi], scanning block headers only (no decode).
+ * Blocks entirely before lo are stepped over; stops past hi. */
+static double cursor_range_ub(const pidx_reader *r, const cursor_t *c,
+                              uint32_t lo, uint32_t hi) {
+    uint64_t off = c->block_off;
+    float best = 0.0f;
+    while (off + r->post_hdr_len <= c->post_end) {
+        const uint8_t *hdr = r->base + off;
+        uint32_t norm_bits, payload_len, first, last;
+        if (r->version >= 3) {
+            norm_bits = px_get_u32le(hdr + 4);
+            payload_len = px_get_u32le(hdr + 12) + px_get_u32le(hdr + 16);
+            first = px_get_u32le(hdr + 20);
+            last = px_get_u32le(hdr + 24);
+        } else if (r->version == 2) {
+            norm_bits = px_get_u32le(hdr + 4);
+            payload_len = px_get_u32le(hdr + 12);
+            first = px_get_u32le(hdr + 16);
+            last = px_get_u32le(hdr + 20);
+        } else {
+            norm_bits = px_get_u32le(hdr + 0);
+            payload_len = px_get_u32le(hdr + 8);
+            first = px_get_u32le(hdr + 12);
+            last = px_get_u32le(hdr + 16);
+        }
+        if (last < lo) {
+            off += r->post_hdr_len + payload_len;
+            continue;
+        }
+        if (first > hi)
+            break;
+        float norm;
+        memcpy(&norm, &norm_bits, 4);
+        if (norm > best)
+            best = norm;
+        off += r->post_hdr_len + payload_len;
+    }
+    return c->idf * (double)best;
+}
+
 /* Block-max upper bound contribution of cursor c for a hypothetical
  * match at docid `cand` with the given document length. */
 static double cursor_ub(const pidx_reader *r, const cursor_t *c,
@@ -1377,7 +1488,8 @@ static double cursor_ub(const pidx_reader *r, const cursor_t *c,
     uint64_t next_off = c->block_off + r->post_hdr_len + c->payload_len;
     if (next_off + r->post_hdr_len > c->post_end)
         return 0.0;
-    uint32_t bits = px_get_u32le(r->base + next_off + (r->version >= 2 ? 4 : 0));
+    uint32_t noff = r->version >= 2 ? 4 : 0;
+    uint32_t bits = px_get_u32le(r->base + next_off + noff);
     float next_norm;
     memcpy(&next_norm, &bits, 4);
     return c->idf * (double)next_norm;
@@ -1591,16 +1703,23 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
     }
 
     for (;;) {
+        /* Header-first candidate: for undecoded blocks first_doc is
+         * the exact next docid, so the minimum lower bound is the
+         * exact next candidate — no block decode needed to find it. */
         uint32_t cand = UINT32_MAX;
         int any_active = 0;
+        uint32_t victim_lb = UINT32_MAX;
         for (uint32_t ci = 0; ci < s->n_cursors; ci++) {
             cursor_t *c = &s->cursors[ci];
             if (!c->active)
                 continue;
             any_active = 1;
-            uint32_t d = cursor_cur_doc(r, c);
-            if (d < cand)
+            uint32_t d = (c->decoded && c->pos < c->n) ? c->docs[c->pos]
+                                                       : c->first_doc;
+            if (d < cand) {
                 cand = d;
+                victim_lb = ci;
+            }
         }
         if (!any_active || cand == UINT32_MAX)
             break;
@@ -1645,6 +1764,28 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
             }
             if (suffix_ok && ub_rem <= theta)
                 break;
+        }
+
+        /* Range block skip (undecoded): every doc in the victim
+         * cursor's remaining block range [cand, last_doc] scores at
+         * most idf_v*block_norm_v + sum of other terms' suffix maxima.
+         * If that bound cannot beat theta, skip the block undecoded. */
+        if (n_hits >= k && victim_lb != UINT32_MAX) {
+            cursor_t *vc = &s->cursors[victim_lb];
+            double ub_range = vc->idf * (double)vc->block_max_norm;
+            for (uint32_t ci = 0; ci < s->n_cursors; ci++) {
+                if (ci == victim_lb)
+                    continue;
+                cursor_t *c = &s->cursors[ci];
+                if (!c->active)
+                    continue;
+                ub_range += cursor_range_ub(r, c, cand, vc->last_doc);
+            }
+            if (ub_range <= theta) {
+                s->metrics.blocks_skipped++;
+                cursor_advance_block(r, vc);
+                continue;
+            }
         }
 
         /* block-max pruning: if the upper bound cannot beat theta,
@@ -1762,21 +1903,91 @@ static int decode_doc_occs(const pidx_reader *r, const term_meta_t *meta,
     uint32_t hdr_len = r->post_hdr_len;
     while (off + hdr_len <= end) {
         const uint8_t *hdr = r->base + off;
-        uint32_t n, payload_len, first, last;
-        if (r->version >= 2) {
+        uint32_t n, payload_len, entry_len = 0, first, last;
+        if (r->version >= 3) {
+            n = px_get_u32le(hdr + 8);
+            entry_len = px_get_u32le(hdr + 12);
+            payload_len = entry_len + px_get_u32le(hdr + 16);
+            first = px_get_u32le(hdr + 20);
+            last = px_get_u32le(hdr + 24);
+        } else if (r->version == 2) {
             n = px_get_u32le(hdr + 8);
             payload_len = px_get_u32le(hdr + 12);
+            entry_len = payload_len;
             first = px_get_u32le(hdr + 16);
             last = px_get_u32le(hdr + 20);
         } else {
             n = px_get_u32le(hdr + 4);
             payload_len = px_get_u32le(hdr + 8);
+            entry_len = payload_len;
             first = px_get_u32le(hdr + 12);
             last = px_get_u32le(hdr + 16);
         }
         const uint8_t *p = hdr + hdr_len;
         const uint8_t *pend = p + payload_len;
         if (docid >= first && docid <= last) {
+            if (r->version >= 3) {
+                /* entries first, then the occ stream */
+                const uint8_t *ep = p;
+                const uint8_t *eend = p + entry_len;
+                uint64_t doc = 0;
+                uint32_t npos_arr[PX_POST_BLOCK];
+                int target = -1;
+                for (uint32_t i = 0; i < n; i++) {
+                    uint64_t delta = 0, tf = 0, npos = 0;
+                    size_t used = px_varint_get(ep, eend, &delta);
+                    if (!used)
+                        return -1;
+                    ep += used;
+                    doc += delta;
+                    used = px_varint_get(ep, eend, &tf);
+                    if (!used)
+                        return -1;
+                    ep += used;
+                    used = px_varint_get(ep, eend, &npos);
+                    if (!used)
+                        return -1;
+                    ep += used;
+                    npos_arr[i] = (uint32_t)npos;
+                    if (doc == docid)
+                        target = (int)i;
+                    else if (doc > docid)
+                        break;
+                }
+                if (target < 0)
+                    return 0;
+                const uint8_t *op = p + entry_len;
+                for (int eidx = 0; eidx < target; eidx++) {
+                    for (uint32_t x = 0; x < npos_arr[eidx] * 2; x++) {
+                        uint64_t skip = 0;
+                        size_t used = px_varint_get(op, pend, &skip);
+                        if (!used)
+                            return -1;
+                        op += used;
+                    }
+                }
+                uint64_t seq = 0, line = 0;
+                for (uint32_t x = 0; x < npos_arr[target]; x++) {
+                    uint64_t a = 0, b = 0;
+                    size_t used = px_varint_get(op, pend, &a);
+                    if (!used)
+                        return -1;
+                    op += used;
+                    seq += a;
+                    used = px_varint_get(op, pend, &b);
+                    if (!used)
+                        return -1;
+                    op += used;
+                    line += b;
+                    if (seqs_out && *n_out < cap)
+                        seqs_out[*n_out] = (uint32_t)seq;
+                    if (lines_out && *n_out < cap)
+                        lines_out[*n_out] = (uint32_t)line;
+                    (*n_out)++;
+                }
+                return 1;
+            }
+            /* v1/v2 interleaved layout */
             uint64_t doc = 0;
             for (uint32_t i = 0; i < n; i++) {
                 uint64_t delta = 0, tf = 0, npos = 0;
@@ -2190,6 +2401,7 @@ static int merge_flush_block(merge_ctx_t *ctx) {
             block_max_tf = ctx->tfs[i];
     }
     px_buf_t block = {0};
+    px_buf_t occbuf = {0};
     uint64_t prev_doc = 0;
     for (uint32_t i = 0; i < ctx->n; i++) {
         uint8_t vb[10];
@@ -2210,31 +2422,34 @@ static int merge_flush_block(merge_ctx_t *ctx) {
             uint32_t line = ctx->lines[ctx->line_off[i] + li];
             vn = px_varint_put(vb, seq - prev_seq);
             prev_seq = seq;
-            if (px_buf_push(&block, vb, vn) != 0)
+            if (px_buf_push(&occbuf, vb, vn) != 0)
                 ctx->err = 1;
             vn = px_varint_put(vb, line - prev_line);
             prev_line = line;
-            if (px_buf_push(&block, vb, vn) != 0)
+            if (px_buf_push(&occbuf, vb, vn) != 0)
                 ctx->err = 1;
         }
         if (ctx->err)
             break;
     }
     if (!ctx->err) {
-        uint8_t hdr[PX_POST_HDR2];
+        uint8_t hdr[PX_POST_HDR3];
         uint32_t norm_bits;
         memcpy(&norm_bits, &block_max_norm, 4);
         px_put_u32le(hdr + 0, block_max_tf);
         px_put_u32le(hdr + 4, norm_bits);
         px_put_u32le(hdr + 8, ctx->n);
         px_put_u32le(hdr + 12, (uint32_t)block.len);
-        px_put_u32le(hdr + 16, ctx->docs[0]);
-        px_put_u32le(hdr + 20, ctx->docs[ctx->n - 1]);
+        px_put_u32le(hdr + 16, (uint32_t)occbuf.len);
+        px_put_u32le(hdr + 20, ctx->docs[0]);
+        px_put_u32le(hdr + 24, ctx->docs[ctx->n - 1]);
         if (px_writer_write(ctx->w, hdr, sizeof hdr) != 0 ||
-            px_writer_write(ctx->w, block.data, block.len) != 0)
+            px_writer_write(ctx->w, block.data, block.len) != 0 ||
+            px_writer_write(ctx->w, occbuf.data, occbuf.len) != 0)
             ctx->err = 1;
     }
     px_buf_free(&block);
+    px_buf_free(&occbuf);
     ctx->n = 0;
     ctx->n_lines_total = 0;
     return ctx->err ? -1 : 0;
@@ -2273,7 +2488,58 @@ static int merge_feed_term(merge_ctx_t *ctx, pidx_reader *r,
     while (off + hdr_len <= end) {
         const uint8_t *hdr = r->base + off;
         uint32_t n, payload_len;
-        if (r->version >= 2) {
+        if (r->version >= 3) {
+            n = px_get_u32le(hdr + 8);
+            uint32_t entry_len = px_get_u32le(hdr + 12);
+            payload_len = entry_len + px_get_u32le(hdr + 16);
+            const uint8_t *ep = hdr + hdr_len;
+            const uint8_t *eend = ep + entry_len;
+            const uint8_t *op = ep + entry_len;
+            const uint8_t *oend = op + px_get_u32le(hdr + 16);
+            uint64_t doc = 0;
+            for (uint32_t i = 0; i < n; i++) {
+                uint64_t delta = 0, tf = 0, npos = 0;
+                size_t used = px_varint_get(ep, eend, &delta);
+                if (!used)
+                    return -1;
+                ep += used;
+                doc += delta;
+                used = px_varint_get(ep, eend, &tf);
+                if (!used)
+                    return -1;
+                ep += used;
+                used = px_varint_get(ep, eend, &npos);
+                if (!used)
+                    return -1;
+                ep += used;
+                uint64_t seq = 0, line = 0;
+                uint32_t kept = 0;
+                for (uint64_t x = 0; x < npos; x++) {
+                    uint64_t a = 0, b = 0;
+                    used = px_varint_get(op, oend, &a);
+                    if (!used)
+                        return -1;
+                    op += used;
+                    seq += a;
+                    used = px_varint_get(op, oend, &b);
+                    if (!used)
+                        return -1;
+                    op += used;
+                    line += b;
+                    if (kept < PX_OCC_STORE_CAP) {
+                        seqs_tmp[kept] = (uint32_t)seq;
+                        lines_tmp[kept] = (uint32_t)line;
+                        kept++;
+                    }
+                }
+                if (merge_add_posting(ctx, (uint32_t)doc, (uint32_t)tf,
+                                      seqs_tmp, lines_tmp, kept) != 0)
+                    return -1;
+            }
+            off += hdr_len + payload_len;
+            continue;
+        }
+        if (r->version == 2) {
             n = px_get_u32le(hdr + 8);
             payload_len = px_get_u32le(hdr + 12);
         } else {
@@ -2321,7 +2587,7 @@ static int merge_feed_term(merge_ctx_t *ctx, pidx_reader *r,
                     line += a;
                     seq = 0;
                 }
-                if (kept < PX_MAX_POS) {
+                if (kept < PX_OCC_STORE_CAP) {
                     lines_tmp[kept] = (uint32_t)line;
                     seqs_tmp[kept] = (uint32_t)seq;
                     kept++;
