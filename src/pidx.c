@@ -1996,9 +1996,6 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
      * block state or the hit count changed since the last attempt */
     uint64_t last_suffix_sig = UINT64_MAX;
     uint32_t last_suffix_hits = UINT32_MAX;
-    uint32_t last_range_victim = UINT32_MAX;
-    uint32_t last_range_blk = UINT32_MAX;
-    uint32_t last_range_hits = UINT32_MAX;
     uint32_t last_cand_len_doc = UINT32_MAX;
     uint32_t last_cand_len = 0;
 
@@ -2157,32 +2154,70 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
                 break;
         }
 
-        /* Range block skip (undecoded): every doc in the victim
-         * cursor's remaining block range [cand, last_doc] scores at
-         * most idf_v*block_norm_v + sum of other terms' suffix maxima.
-         * If that bound cannot beat theta, skip the block undecoded. */
-        if (n_hits >= k && victim_lb != UINT32_MAX &&
-            !s->cursors[victim_lb].decoded &&
-            (victim_lb != last_range_victim ||
-             s->cursors[victim_lb].blk_idx != last_range_blk ||
-             n_hits != last_range_hits)) {
-            last_range_victim = victim_lb;
-            last_range_blk = s->cursors[victim_lb].blk_idx;
-            last_range_hits = n_hits;
-            cursor_t *vc = &s->cursors[victim_lb];
-            double ub_range = vc->idf * (double)vc->block_max_norm;
+        /* WAND pivot: order cursors by current lower-bound doc; walk
+         * prefixes accumulating range upper bounds (each term's bound
+         * over [cur_lb, pivot_doc] via block headers). The first
+         * prefix whose bound exceeds theta pivots at its last term's
+         * doc P: every doc < P can only be contained in earlier terms
+         * and scores at most that prefix's pre-pivot bound (<= theta),
+         * so seek all pre-pivot cursors straight to P. If no prefix
+         * exceeds theta, no remaining doc can enter the top-k: stop.
+         * Bounds are over block-header maxima only (no decode), and
+         * skipping is sound by the standard WAND prefix argument. */
+        if (n_hits >= k && victim_lb != UINT32_MAX) {
+            uint32_t ord[PX_MAX_QUERY_TERMS];
+            uint32_t lbs[PX_MAX_QUERY_TERMS];
+            uint32_t nord = 0;
             for (uint32_t ci = 0; ci < s->n_cursors; ci++) {
-                if (ci == victim_lb)
-                    continue;
                 cursor_t *c = &s->cursors[ci];
                 if (!c->active)
                     continue;
-                ub_range += cursor_range_ub(r, c, cand, vc->last_doc);
+                ord[nord] = ci;
+                lbs[nord] = (c->decoded && c->pos < c->n) ? c->docs[c->pos]
+                                                           : c->first_doc;
+                nord++;
             }
-            if (ub_range <= theta) {
-                s->metrics.blocks_skipped++;
-                cursor_advance_block(r, vc);
-                continue;
+            for (uint32_t a = 1; a < nord; a++) {
+                uint32_t key_o = ord[a], key_l = lbs[a];
+                uint32_t b = a;
+                while (b > 0 && lbs[b - 1] > key_l) {
+                    ord[b] = ord[b - 1];
+                    lbs[b] = lbs[b - 1];
+                    b--;
+                }
+                ord[b] = key_o;
+                lbs[b] = key_l;
+            }
+            int pivot = -1;
+            for (uint32_t j = 0; j < nord; j++) {
+                /* prefix bound for pivot candidate lbs[j]: sum over
+                 * prefix terms of their max contribution to any doc
+                 * in [cur_lb_i, lbs[j]] (header scans only). */
+                double prefix_ub = 0.0;
+                for (uint32_t i = 0; i <= j; i++) {
+                    cursor_t *c = &s->cursors[ord[i]];
+                    prefix_ub += cursor_range_ub(r, c, lbs[i], lbs[j]);
+                }
+                if (prefix_ub > theta) {
+                    pivot = (int)j;
+                    break;
+                }
+            }
+            if (pivot < 0)
+                break; /* no remaining doc can beat theta */
+            if (pivot > 0) {
+                uint32_t pdoc = lbs[pivot];
+                int advanced = 0;
+                for (int j = 0; j < pivot; j++) {
+                    cursor_t *c = &s->cursors[ord[j]];
+                    uint32_t before_off = c->block_off;
+                    cursor_seek_to(r, c, pdoc);
+                    if (c->block_off != before_off)
+                        advanced = 1;
+                }
+                if (advanced)
+                    continue;
+                /* no block movement: fall through to exact scoring */
             }
         }
 
