@@ -12,7 +12,9 @@ hash-grouped tokenize + reserve-once packing); round 3
 round 4 **pass +7.50%** vs v0.9.0 (7.18 s → 6.67 s); round 5
 **pass +3.80%** (fused loop); round 6 **pass +17.68%** (sound
 WAND pivot after a digest-caught unsound first attempt); round 7
-**pass +8.51%** vs v0.11.0 (lazy doc-length array); rounds 8-9
+**pass +8.51%** vs v0.11.0 (lazy doc-length array); round 11
+**pass +4.72%** vs v0.12.0 (per-doc K tables + chunked hash);
+rounds 8-9
 (atomic lazy fast paths + seek bypass) **do not beat the v0.12.0
 baseline on the synthetic corpus** (+2.88%/+7.15% for baseline,
 query-weighted protocol in r9) but improve real-corpus query

@@ -78,12 +78,12 @@
       "cwd": "<workdir>"
     },
     {
-      "id": "candidate-r10",
-      "name": "pidx perf round 10 (impact blocks + TA, sound termination)",
+      "id": "candidate-r11",
+      "name": "pidx perf round 11 (per-doc K tables, chunked hash)",
       "kind": "native_binary",
-      "revision": "ed8bdde4e6ae193fe00d4eb688dad8991d940b4b",
+      "revision": "c15bf21a64a4573822fb52e35741c8b66b97fd12",
       "runtime": "gcc 12.2.0 -O3",
-      "executable_sha256": "1e6635332b2fbea00fb5a374ba2df88a0c2a2483d104f93d24e5a8bef582296b",
+      "executable_sha256": "756fcb8e9c5841149ddbff459beb76a6145c8fc29aa6feb9c76b76ee113442e1",
       "runtime_artifacts": [],
       "argv": [
         "<workdir>/build/pidx-compare",

@@ -125,3 +125,11 @@ to the v0.13.0 source (docid-ordered blocks + WAND); the
 experiment, its receipts (`auto-bench-receipt-r10.json`), and
 the revert are kept as evidence. Impact ordering remains a
 roadmap item gated on a sparse-workload-first re-trial.
+
+## Round 11 (v0.14.0)
+
+Per-doc BM25 K tables in builder finish and merge (one division
+per doc instead of two per posting; values bit-identical) and a
+chunked 8-byte hash for build-time term tables. auto_bench vs
+the v0.12.0 baseline: **pass +4.72%** (duration 14.05 s -> 13.41 s,
+identical digest). Receipt `auto-bench-receipt-r11.json`.
