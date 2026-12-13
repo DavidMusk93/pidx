@@ -14,11 +14,9 @@
 #include <stdatomic.h>
 
 #define PX_MAGIC "PIDX"
-#define PX_VERSION 5u /* final-state format; no legacy versions */
+#define PX_VERSION 4u /* final-state format; no legacy versions */
 #define PX_TERM_BLOCK 32u
 #define PX_POST_BLOCK 64u
-#define PX_SUPER_BLOCKS 16u /* skip-list tier: superblock = 16 blocks */
-#define PX_SBK_ENTRY 12u    /* [last_doc u32][payload_off u32][max_norm f32] */
 #define PX_INLINE_MAX 16u      /* df<=16 terms store raw postings inline */
 #define PX_DF_INLINE 0x80000000u /* df bit 31: inline postings */
 #define PX_POST_HDR 28u /* max_tf, normf, n, entry_len, occ_len, first, last */
@@ -894,7 +892,6 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
     px_buf_t block = {0};
     px_buf_t occbuf = {0};
     px_buf_t posibuf = {0}; /* occurrences, block-order, separate */
-    px_buf_t sbkbuf = {0};  /* superblock skip summaries, term order */
 
     uint32_t n_terms = 0;
     for (uint32_t i = 0; i < b->table_size; i++)
@@ -918,7 +915,7 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
         goto done;
     w_live = 1;
 
-    px_section_t secs[8];
+    px_section_t secs[6];
     uint32_t n_secs = 0;
 
     if (px_writer_align8(&w) != 0)
@@ -1099,15 +1096,6 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
     if (px_writer_align8(&w) != 0)
         goto done;
     secs[n_secs].offset = px_writer_tell(&w);
-    memcpy(secs[n_secs].fourcc, "SBK ", 4);
-    secs[n_secs].len = sbkbuf.len;
-    if (px_writer_write(&w, sbkbuf.data, sbkbuf.len) != 0)
-        goto done;
-    n_secs++;
-
-    if (px_writer_align8(&w) != 0)
-        goto done;
-    secs[n_secs].offset = px_writer_tell(&w);
     memcpy(secs[n_secs].fourcc, "TERM", 4);
     uint64_t term_start = px_writer_tell(&w);
     for (uint32_t base = 0; base < n_terms; base += PX_TERM_BLOCK) {
@@ -1202,7 +1190,6 @@ done:
     free(sorted);
     px_buf_free(&block);
     px_buf_free(&occbuf);
-    px_buf_free(&sbkbuf);
     px_buf_free(&posibuf);
     pidx_builder_free(b);
     return rc;
@@ -1237,10 +1224,6 @@ struct pidx_reader {
     int suffix_mu_ready;
     uint64_t docid_base;
     uint64_t posi_off; /* POSI section offset (occurrences) */
-    uint64_t sbk_off;  /* SBK section offset (superblock skip tier) */
-    uint64_t sbk_len;
-    uint32_t *term_sbk;   /* per-term first superblock index */
-    uint32_t *term_sbk_n; /* per-term superblock count */
     const uint8_t *dele; /* DELE bitmap or NULL */
     uint64_t dele_len;
 };
@@ -1279,7 +1262,6 @@ typedef struct {
     uint64_t post_len;
     uint64_t occ_base; /* this term's start inside POSI */
     int inline_postings; /* df<=PX_INLINE_MAX: raw stream at post_off */
-    uint32_t sbk_first, sbk_count; /* superblock skip tier range */
     uint32_t ordinal;
 } term_meta_t;
 
@@ -1376,13 +1358,6 @@ static int reader_lookup_term(const pidx_reader *r, const char *term,
         int c = term_cmp_slice(buf, tlen, term, len);
         if (c == 0) {
             meta.ordinal = blk * PX_TERM_BLOCK + x;
-            if (r->term_sbk && meta.ordinal < r->term_count) {
-                meta.sbk_first = r->term_sbk[meta.ordinal];
-                meta.sbk_count = r->term_sbk_n[meta.ordinal];
-            } else {
-                meta.sbk_first = 0;
-                meta.sbk_count = 0;
-            }
             *out = meta;
             return 0;
         }
@@ -1420,14 +1395,6 @@ static int ensure_term_index(pidx_reader *r) {
         uint64_t pos = term_sec->offset;
         uint64_t sec_end = term_sec->offset + term_sec->len;
         uint32_t nb = 0;
-        uint32_t n_terms_all = (uint32_t)r->term_count;
-        uint32_t term_i = 0, sbk_run = 0;
-        r->term_sbk = (uint32_t *)malloc((n_terms_all ? n_terms_all : 1) *
-                                         sizeof(uint32_t));
-        r->term_sbk_n = (uint32_t *)malloc((n_terms_all ? n_terms_all : 1) *
-                                           sizeof(uint32_t));
-        if (!r->term_sbk || !r->term_sbk_n)
-            goto done;
         while (pos < sec_end) {
             if (pos + 4 > sec_end)
                 goto done;
@@ -1446,28 +1413,7 @@ static int ensure_term_index(pidx_reader *r) {
                 if (pos + 2 > sec_end)
                     goto done;
                 uint32_t suffix_len = r->base[pos + 1];
-                pos += 2 + suffix_len;
-                if (pos + 16 > sec_end)
-                    goto done;
-                /* per-term superblock range (derivable from df: blocks
-                 * hold PX_POST_BLOCK postings, superblocks hold
-                 * PX_SUPER_BLOCKS blocks) — costs no TERM bytes. */
-                if (term_i < n_terms_all) {
-                    uint32_t dfraw = px_get_u32le(r->base + pos);
-                    uint32_t dfv = dfraw & ~PX_DF_INLINE;
-                    /* inline terms write no blocks, hence no superblocks */
-                    uint32_t nsbk = 0;
-                    if (!(dfraw & PX_DF_INLINE) && dfv) {
-                        uint32_t nblk =
-                            (dfv + PX_POST_BLOCK - 1) / PX_POST_BLOCK;
-                        nsbk = (nblk + PX_SUPER_BLOCKS - 1) / PX_SUPER_BLOCKS;
-                    }
-                    r->term_sbk[term_i] = sbk_run;
-                    r->term_sbk_n[term_i] = nsbk;
-                    sbk_run += nsbk;
-                    term_i++;
-                }
-                pos += 16;
+                pos += 2 + suffix_len + 16;
                 if (pos > sec_end)
                     goto done;
             }
@@ -1590,9 +1536,6 @@ pidx_reader *pidx_open(const char *path, uint32_t flags, int *err) {
     {
         const px_section_t *posi_sec = reader_section(r, "POSI");
         r->posi_off = posi_sec ? posi_sec->offset : 0;
-        const px_section_t *sbk_sec = reader_section(r, "SBK ");
-        r->sbk_off = sbk_sec ? sbk_sec->offset : 0;
-        r->sbk_len = sbk_sec ? sbk_sec->len : 0;
     }
     /* lazy suffix cache allocation (no POST scan at open) */
     {
@@ -1636,8 +1579,6 @@ done:
         free(r->block_first);
         free(r->block_first_len);
         free(r->doc_lens);
-    free(r->term_sbk);
-    free(r->term_sbk_n);
     free(r->term_suffix_blocks);
         free(r->term_suffix_state);
         if (r->term_suffix) {
@@ -1665,8 +1606,6 @@ void pidx_close(pidx_reader *r) {
     free(r->block_first);
     free(r->block_first_len);
     free(r->doc_lens);
-    free(r->term_sbk);
-    free(r->term_sbk_n);
     free(r->term_suffix_blocks);
     free(r->term_suffix_state);
     if (r->term_suffix) {
@@ -1756,7 +1695,6 @@ typedef struct {
     int active;
     double idf;
     uint32_t blk_idx;
-    uint32_t sbk_first, sbk_count, sbk_pos;
     int inline_term; /* postings came from the inline stream */
     uint32_t inline_df;
     uint32_t max_tf_v2;
@@ -2060,35 +1998,6 @@ static int cursor_advance_posting(const pidx_reader *r, cursor_t *c) {
  * header (no decode) when the block ends before target. */
 static void cursor_seek_to(const pidx_reader *r, cursor_t *c,
                            uint32_t target) {
-    /* Tier 2: superblock skip. While the target lies beyond the current
-     * superblock's last docid, jump directly to the next superblock's
-     * payload offset: one 12-byte summary read per 1024 postings instead
-     * of one 28-byte block header per 64. */
-    if (!c->decoded && c->sbk_count && r->sbk_off &&
-        (uint64_t)(c->sbk_first + c->sbk_count) * PX_SBK_ENTRY <= r->sbk_len) {
-        while (c->sbk_pos < c->sbk_count) {
-            const uint8_t *sb = r->base + r->sbk_off +
-                                (uint64_t)(c->sbk_first + c->sbk_pos) *
-                                    PX_SBK_ENTRY;
-            if (target <= px_get_u32le(sb))
-                break;
-            c->sbk_pos++;
-            if (c->sbk_pos < c->sbk_count) {
-                const uint8_t *nx =
-                    r->base + r->sbk_off +
-                    (uint64_t)(c->sbk_first + c->sbk_pos) * PX_SBK_ENTRY;
-                uint32_t off = px_get_u32le(nx + 4);
-                if (off >= c->post_end) {
-                    c->active = 0;
-                    return;
-                }
-                c->block_off = off;
-                c->blk_idx = c->sbk_pos * PX_SUPER_BLOCKS;
-                if (cursor_load_header(r, c) != 0)
-                    return;
-            }
-        }
-    }
     while (c->active) {
         if (!c->decoded && target > c->last_doc) {
             cursor_advance_block(r, c);
@@ -2274,9 +2183,6 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
         c->blk_total = &s->blk_total;
         c->inline_term = meta.inline_postings;
         c->inline_df = meta.df;
-        c->sbk_first = meta.sbk_first;
-        c->sbk_count = meta.sbk_count;
-        c->sbk_pos = 0;
         s->metrics.terms_resolved++;
         if (cursor_load_header(r, c) != 0)
             return PIDX_OK;
@@ -2584,10 +2490,23 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
                 all = 0;
                 continue;
             }
-            if (!(c->decoded && c->pos < c->n && c->docs[c->pos] == cand))
+            /* Fast path: a decoded cursor already positioned relative
+             * to cand needs no seek — only seek when strictly behind.
+             * The query profile showed 683 seek calls per query, most
+             * of them no-ops. */
+            if (c->decoded) {
+                uint32_t cur = c->pos < c->n ? c->docs[c->pos] : UINT32_MAX;
+                if (cur > cand) {
+                    all = 0;
+                    continue;
+                }
+                if (cur < cand)
+                    cursor_seek_to(r, c, cand);
+            } else {
                 cursor_seek_to(r, c, cand);
-            /* seek guarantees decoded when active */
-            if (!c->active || !c->decoded || c->docs[c->pos] != cand) {
+            }
+            if (!c->active || !c->decoded || c->pos >= c->n ||
+                c->docs[c->pos] != cand) {
                 all = 0;
                 continue;
             }
@@ -2845,8 +2764,6 @@ static int search_exact(pidx_reader *r, pidx_scratch *s, const char *query,
     c.metrics = &s->metrics;
     c.inline_term = meta.inline_postings;
     c.inline_df = meta.df;
-    c.sbk_first = meta.sbk_first;
-    c.sbk_count = meta.sbk_count;
     c.meta_post_off = meta.post_off;
     c.meta_post_len = meta.post_len;
     c.ordinal = meta.ordinal;
@@ -2929,8 +2846,6 @@ static int search_phrase(pidx_reader *r, pidx_scratch *s, const char *query,
     c.metrics = &s->metrics;
     c.inline_term = metas[0].inline_postings;
     c.inline_df = metas[0].df;
-    c.sbk_first = metas[0].sbk_first;
-    c.sbk_count = metas[0].sbk_count;
     c.meta_post_off = metas[0].post_off;
     c.meta_post_len = metas[0].post_len;
     c.ordinal = metas[0].ordinal;
