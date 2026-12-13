@@ -185,7 +185,7 @@ static char *read_all(const char *path, size_t *len_out) {
 }
 
 #define ROUNDS 3
-#define ITERS 200
+#define ITERS 1000
 
 #ifndef PIDX_GIT_REV
 #define PIDX_GIT_REV "unknown"
@@ -345,7 +345,7 @@ int main(int argc, char **argv) {
         const char *q = queries[qi];
         if (getenv("PIDX_DEBUG_PHASES")) fprintf(stderr, "phase: query %s\n", q);
         double round_means[ROUNDS];
-        uint64_t m_sum[6] = {0};
+        uint64_t m_sum[5] = {0};
         uint32_t top10[10];
         uint32_t top10_n = 0;
         float top10_score[10];
@@ -375,7 +375,6 @@ int main(int argc, char **argv) {
                 m_sum[2] += m->blocks_decoded;
                 m_sum[3] += m->postings_decoded;
                 m_sum[4] += m->docs_scored;
-                m_sum[5] += m->suffix_terms_built;
             }
             round_means[round] = (now_us() - tr0) / iters;
         }
@@ -439,13 +438,12 @@ int main(int argc, char **argv) {
         for (uint32_t h = 0; h < top10_n; h++)
             fprintf(out, "%s%u", h ? "," : "", top10[h]);
         fprintf(out,
-                "], \"metrics_per_query\": {\"blocks_seen\": %llu, \"blocks_skipped\": %llu, \"blocks_decoded\": %llu, \"postings_decoded\": %llu, \"docs_scored\": %llu, \"suffix_terms_built_total\": %llu}}%s\n",
+                "], \"metrics_per_query\": {\"blocks_seen\": %llu, \"blocks_skipped\": %llu, \"blocks_decoded\": %llu, \"postings_decoded\": %llu, \"docs_scored\": %llu}}%s\n",
                 (unsigned long long)(m_sum[0] / (ROUNDS * iters)),
                 (unsigned long long)(m_sum[1] / (ROUNDS * iters)),
                 (unsigned long long)(m_sum[2] / (ROUNDS * iters)),
                 (unsigned long long)(m_sum[3] / (ROUNDS * iters)),
                 (unsigned long long)(m_sum[4] / (ROUNDS * iters)),
-                (unsigned long long)m_sum[5],
                 qi + 1 < n_queries ? "," : "");
         tot_blocks_skipped += m_sum[1];
         tot_blocks_decoded += m_sum[2];

@@ -308,3 +308,33 @@ peak simultaneously and the bound stops discriminating. The AND path's 941 µs
 is not wasted scoring (it scores exactly the 2 200 intersection docs); it is
 72 ns per posting walked, ten times the single-term path's 6.6 ns. The lever is
 the merge loop, not the bound.
+
+## Round 25 (driver-based multi-term intersection)
+
+The multi-term path used to walk the union of the posting lists: every step
+rescanned all cursors for the minimum and then revisited them to seek and
+score. It now drives from the rarest term's list, in order, and advances the
+others only far enough to answer membership; whole blocks are skipped by
+header when the target lies past them. Visit order stays ascending by docid and
+scores are summed in cursor order, so the ranking (and the digest `9fd7…`) is
+unchanged, and the exhaustive oracle stays green.
+
+| Measurement | v0.24 (merge) | v0.25 (driver) |
+| --- | ---: | ---: |
+| AND class, aligned compare, 1 000 iters/round | 941.5 µs | 262.5 µs |
+| AND class, bench harness | 398.2 µs | 245.8 µs |
+| AND p99, bench harness | 599–1 672 µs | 319 µs |
+| pooled throughput vs v0.24.0 (auto-bench, 5 runs) | — | **+3.99 %** |
+
+Receipts: `docs/reports/benchmark-receipt-r25.json` (oracle gate green),
+`docs/reports/auto-bench-report-r25.md`, `bench/compare/comparison-receipt.json`.
+
+Removed on the way: the per-driver-block suffix bound (it made AND medians 8 %
+slower — the driver is already the rarest list) and the whole lazy suffix-max
+machinery behind it, which no longer had a caller.
+
+Comparison protocol change: a single 3 × 200 run per arm is not stable on this
+host, so both harnesses now run 1 000 iterations per round and the comparison
+repeats each arm three times, reporting the median of run medians plus every
+repeat's stability flag. Rows where either arm is unstable carry no ratio —
+which is currently the AND row: pidx 262–270 µs versus tantivy 273/292/383 µs.

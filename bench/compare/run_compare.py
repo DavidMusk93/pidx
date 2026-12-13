@@ -32,7 +32,8 @@ def main() -> int:
         corpus = Path(sys.argv[1])
         receipt_name = f"comparison-{corpus.name}-receipt.json"
     else:
-        n_docs = int(sys.argv[1]) if len(sys.argv) > 1 else 20000
+        positional = [a for a in sys.argv[1:] if not a.startswith("--")]
+        n_docs = int(positional[0]) if positional else 20000
         if not (corpus / "file00000.txt").exists():
             run(["python3", str(HERE / "gen_corpus.py"), str(corpus), str(n_docs)])
 
@@ -41,7 +42,6 @@ def main() -> int:
     if not pidx_bin.exists():
         run(["make", "-C", str(ROOT), "build/pidx-compare"])
     pidx_json = HERE / "pidx-result.json"
-    run([str(pidx_bin), str(corpus), str(pidx_json)])
 
     # tantivy side
     tantivy_bin = HERE / "tantivy-bench" / "target" / "release" / "tantivy-bench"
@@ -50,10 +50,36 @@ def main() -> int:
              str(HERE / "tantivy-bench" / "Cargo.toml")])
     tantivy_json = HERE / "tantivy-result.json"
     idx_dir = HERE / "tantivy-index"
-    run([str(tantivy_bin), str(corpus), str(tantivy_json), str(idx_dir)])
 
-    pidx = json.loads(pidx_json.read_text())
-    tantivy = json.loads(tantivy_json.read_text())
+    # Repeat protocol: a single 3x200 run per arm is not stable enough on this
+    # host (the Rust arm swings 2-3x between runs), so each arm is measured
+    # `repeats` times and the per-query statistic is the median of the run
+    # medians. Stability flags of every repeat are recorded, never averaged.
+    repeats = 3
+    for a in sys.argv[1:]:
+        if a.startswith("--repeats="):
+            repeats = max(1, int(a.split("=", 1)[1]))
+    pidx_runs, tantivy_runs = [], []
+    for _ in range(repeats):
+        run([str(pidx_bin), str(corpus), str(pidx_json)])
+        pidx_runs.append(json.loads(pidx_json.read_text()))
+        run([str(tantivy_bin), str(corpus), str(tantivy_json), str(idx_dir)])
+        tantivy_runs.append(json.loads(tantivy_json.read_text()))
+    pidx = pidx_runs[-1]
+    tantivy = tantivy_runs[-1]
+
+    def median_of(values):
+        v = sorted(values)
+        n = len(v)
+        return v[n // 2] if n % 2 else 0.5 * (v[n // 2 - 1] + v[n // 2])
+
+    def per_query_medians(runs):
+        acc = {}
+        for data in runs:
+            for q in data["queries"]:
+                acc.setdefault(q["query"], []).append(q)
+        return acc
+    pidx_all, tantivy_all = per_query_medians(pidx_runs), per_query_medians(tantivy_runs)
 
     def by_query(data):
         return {q["query"]: q for q in data["queries"]}
@@ -73,24 +99,30 @@ def main() -> int:
         terms_aligned = bool(p.get("terms_aligned", False)) and pterms == tterms
         if not terms_aligned:
             misaligned.append(name)
+        p_runs = pidx_all.get(name, [p])
+        t_runs = tantivy_all.get(name, [t])
+        p_med = median_of([q["median_us"] for q in p_runs])
+        t_med = median_of([q["median_us"] for q in t_runs])
         row = {
             "query": name,
             "aligned": terms_aligned,
             "terms": pterms,
             "tantivy_terms": tterms,
-            "pidx_median_us": p["median_us"],
-            "tantivy_median_us": t["median_us"],
+            "repeats": len(p_runs),
+            "pidx_median_us": p_med,
+            "tantivy_median_us": t_med,
+            "pidx_median_us_spread": [round(q["median_us"], 1) for q in p_runs],
+            "tantivy_median_us_spread": [round(q["median_us"], 1) for q in t_runs],
             "pidx_p95_us": p["p95_us"],
             "tantivy_p95_us": t["p95_us"],
-            "pidx_stable": p["stable"],
-            "tantivy_stable": t["stable"],
+            "pidx_stable": all(q["stable"] for q in p_runs),
+            "tantivy_stable": all(q["stable"] for q in t_runs),
             "recall_at_10_vs_tantivy": round(len(pset & tset) / denom, 3),
             "pidx_top10": p["top10"],
             "tantivy_top10": t["top10"],
         }
-        if terms_aligned:
-            row["speedup_median_x"] = round(
-                t["median_us"] / max(p["median_us"], 1e-9), 2)
+        if terms_aligned and row["pidx_stable"] and row["tantivy_stable"]:
+            row["speedup_median_x"] = round(t_med / max(p_med, 1e-9), 2)
         else:
             row["speedup_median_x"] = None
         rows.append(row)

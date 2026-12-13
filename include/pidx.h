@@ -110,7 +110,6 @@ typedef struct {
     uint64_t blocks_decoded;
     uint64_t postings_decoded;
     uint64_t docs_scored;
-    uint64_t suffix_terms_built; /* lazy suffix arrays built by this query */
 } pidx_query_metrics_t;
 
 /* Metrics of the most recent search on this scratch (zeroed at new). */

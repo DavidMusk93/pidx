@@ -1,0 +1,18 @@
+{
+  "schema": "pidx-bench-receipt.v1",
+  "candidate": {"name": "pidx", "git_rev": "4603958", "compiler": "12.2.0"},
+  "environment": {"cpu": "Intel(R) Xeon(R) CPU E5-2697 v2 @ 2.70GHz", "os": "linux-x86_64"},
+  "corpus": {"seed": 20261212, "docs": 20000, "bytes": 69029413, "fnv1a64": "0xefe368749fe9d6d9", "vocab": 4096, "zipf_exponent": 2.0},
+  "build": {"seconds": 5.962, "mb_per_s": 11.58, "index_bytes": 31104524, "ratio": 0.4506},
+  "open": {"median_us": 27.0, "rounds": 5, "crc_verified": true, "suffix_lazy": true},
+  "index": {"terms": 1249, "avg_doc_len": 663.01},
+  "protocol": {"rounds": 3, "iters_per_round": 200, "topk": 10, "stability_gate_rel_mad_max": 0.10},
+  "queries": [
+    {"query": "term100", "p50_us": 38.43, "p95_us": 59.36, "p99_us": 93.55, "median_us": 44.97, "rel_mad": 0.0048, "stable": true, "hits": 10, "brute_scan_us": 50091.37, "docs_matched_brute": 6488, "oracle": {"match": true, "reference_us": 531.80, "reference_docs_scored": 6561}, "metrics_per_query": {"terms_resolved": 1, "blocks_seen": 103, "blocks_skipped": 71, "blocks_decoded": 32, "postings_decoded": 2048, "docs_scored": 2048}},
+    {"query": "term100 term_99", "p50_us": 235.45, "p95_us": 278.76, "p99_us": 319.48, "median_us": 245.85, "rel_mad": 0.0047, "stable": true, "hits": 10, "brute_scan_us": 57623.08, "docs_matched_brute": 0, "oracle": {"match": true, "reference_us": 425.33, "reference_docs_scored": 2209}, "metrics_per_query": {"terms_resolved": 2, "blocks_seen": 207, "blocks_skipped": 0, "blocks_decoded": 207, "postings_decoded": 13156, "docs_scored": 2209}},
+    {"query": "term_3", "p50_us": 48.63, "p95_us": 73.34, "p99_us": 102.23, "median_us": 53.15, "rel_mad": 0.0167, "stable": true, "hits": 10, "brute_scan_us": 3969.53, "docs_matched_brute": 20000, "oracle": {"match": true, "reference_us": 968.70, "reference_docs_scored": 15550}, "metrics_per_query": {"terms_resolved": 1, "blocks_seen": 243, "blocks_skipped": 202, "blocks_decoded": 41, "postings_decoded": 2624, "docs_scored": 2624}},
+    {"query": "term_99", "p50_us": 34.40, "p95_us": 55.48, "p99_us": 64.78, "median_us": 38.68, "rel_mad": 0.0161, "stable": true, "hits": 10, "brute_scan_us": 56041.45, "docs_matched_brute": 10902, "oracle": {"match": true, "reference_us": 453.99, "reference_docs_scored": 6595}, "metrics_per_query": {"terms_resolved": 1, "blocks_seen": 104, "blocks_skipped": 76, "blocks_decoded": 28, "postings_decoded": 1792, "docs_scored": 1792}},
+    {"query": "term_999", "p50_us": 37.28, "p95_us": 50.27, "p99_us": 68.20, "median_us": 38.60, "rel_mad": 0.0182, "stable": true, "hits": 10, "brute_scan_us": 62994.10, "docs_matched_brute": 6593, "oracle": {"match": true, "reference_us": 514.24, "reference_docs_scored": 6593}, "metrics_per_query": {"terms_resolved": 1, "blocks_seen": 104, "blocks_skipped": 77, "blocks_decoded": 27, "postings_decoded": 1728, "docs_scored": 1728}}
+  ],
+  "oracle_gate": {"reference_scan": "pidx_search_reference", "compared": "topk_docid_and_float_score", "all_match": true}
+}

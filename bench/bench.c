@@ -250,7 +250,6 @@ int main(int argc, char **argv) {
                 m_sum[3] += m->blocks_decoded;
                 m_sum[4] += m->postings_decoded;
                 m_sum[5] += m->docs_scored;
-                m_sum[6] += m->suffix_terms_built;
             }
             double tr1 = now_us();
             round_means[round] = (tr1 - tr0) / ITERS;
@@ -275,7 +274,6 @@ int main(int argc, char **argv) {
         q->metrics_per_query.blocks_decoded = m_sum[3] / (ROUNDS * ITERS);
         q->metrics_per_query.postings_decoded = m_sum[4] / (ROUNDS * ITERS);
         q->metrics_per_query.docs_scored = m_sum[5] / (ROUNDS * ITERS);
-        q->metrics_per_query.suffix_terms_built = m_sum[6];
 
         /* Independent oracle gate: the exhaustive reference scan must
          * reproduce the fast path's top-k exactly (docid and float
@@ -368,7 +366,7 @@ int main(int argc, char **argv) {
         qbench_t *q = &qb[qi];
         const pidx_query_metrics_t *m = &q->metrics_per_query;
         fprintf(out,
-                "    {\"query\": \"%s\", \"p50_us\": %.2f, \"p95_us\": %.2f, \"p99_us\": %.2f, \"median_us\": %.2f, \"rel_mad\": %.4f, \"stable\": %s, \"hits\": %u, \"brute_scan_us\": %.2f, \"docs_matched_brute\": %llu, \"oracle\": {\"match\": %s, \"reference_us\": %.2f, \"reference_docs_scored\": %llu}, \"metrics_per_query\": {\"terms_resolved\": %llu, \"blocks_seen\": %llu, \"blocks_skipped\": %llu, \"blocks_decoded\": %llu, \"postings_decoded\": %llu, \"docs_scored\": %llu, \"suffix_terms_built_total\": %llu}}%s\n",
+                "    {\"query\": \"%s\", \"p50_us\": %.2f, \"p95_us\": %.2f, \"p99_us\": %.2f, \"median_us\": %.2f, \"rel_mad\": %.4f, \"stable\": %s, \"hits\": %u, \"brute_scan_us\": %.2f, \"docs_matched_brute\": %llu, \"oracle\": {\"match\": %s, \"reference_us\": %.2f, \"reference_docs_scored\": %llu}, \"metrics_per_query\": {\"terms_resolved\": %llu, \"blocks_seen\": %llu, \"blocks_skipped\": %llu, \"blocks_decoded\": %llu, \"postings_decoded\": %llu, \"docs_scored\": %llu}}%s\n",
                 q->query, q->p50_us, q->p95_us, q->p99_us, q->median_us,
                 q->rel_mad, q->stable ? "true" : "false", q->hits_per_query,
                 q->brute_median_us,
@@ -381,8 +379,7 @@ int main(int argc, char **argv) {
                 (unsigned long long)m->blocks_decoded,
                 (unsigned long long)m->postings_decoded,
                 (unsigned long long)m->docs_scored,
-                (unsigned long long)m->suffix_terms_built,
-                qi + 1 < n_queries ? "," : "");
+                    qi + 1 < n_queries ? "," : "");
     }
     fprintf(out, "  ],\n");
     fprintf(out,

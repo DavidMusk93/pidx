@@ -306,7 +306,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         default_queries.to_vec()
     };
     let rounds = 3usize;
-    let iters = 200usize;
+    let iters = 1000usize;
 
     let prof_path = std::env::var("PIDX_PROF").ok();
     if prof_path.is_some() {

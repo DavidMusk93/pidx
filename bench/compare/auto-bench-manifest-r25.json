@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "benchmark_id": "pidx-perf-loop",
+  "template": false,
+  "objective": "Adjudicate round 25 (driver-based multi-term intersection) against the v0.24.0 baseline: identical result digest (9fd7...), MAD inside 0.10, and the declared 2.0% margin.",
+  "workload": {
+    "name": "pidx compare corpus: 5 queries x 3 rounds x 1000 iters in auto-bench mode (build included per run)",
+    "unit": "searches",
+    "expected_operations": 15000,
+    "expected_result_digest": "9fd7b907ebd428c235b1e867353cdb60128a42670723992568df5cb41247599d",
+    "payload_distribution": "20000 docs / 69029413 bytes synthetic zipf code-like corpus (bench/compare/gen_corpus.py, FNV-1a64 0xefe368749fe9d6d9), identical for both arms",
+    "concurrency": 1,
+    "connections": 0,
+    "tls": false,
+    "max_errors": 0,
+    "required_metrics": [
+      "latency_p999"
+    ],
+    "required_metadata": [
+      "blocks_decoded",
+      "blocks_skipped",
+      "build_seconds",
+      "compiler",
+      "docs_scored",
+      "git_rev",
+      "index_bytes"
+    ],
+    "in_process": true
+  },
+  "environment": {
+    "hostname": "benchmark-host",
+    "cpu_affinity": "0",
+    "numa_policy": "none (single-node container, declared only)",
+    "notes": [
+      "3GB RAM host: page-cache pressure is part of the measured environment",
+      "each run rebuilds the index (build_seconds in metadata is evidence, latency_ms covers queries)",
+      "digest binds top-10 docid lists per query; any ranking change fails closed",
+      "digest boundary: bc0895... bound the v0.8-v0.22 query model; v0.23.0 dropped redundant view-alias terms from the AND and from the BM25 sum, which changes scores by construction, so the recorded digest became 9fd7... and cross-model verdicts are not comparable."
+    ]
+  },
+  "execution": {
+    "warmup_runs": 1,
+    "measurement_runs": 5,
+    "timeout_ms": 600000,
+    "sample_interval_ms": 50,
+    "max_output_bytes": 1048576,
+    "max_relative_mad": 0.1
+  },
+  "scoring": {
+    "performance_weight": 1.0,
+    "efficiency_weight": 0.0,
+    "cpu_second_price": 0.0,
+    "memory_gib_second_price": 0.0,
+    "read_gib_price": 0.0,
+    "write_gib_price": 0.0,
+    "minimum_score_margin_percent": 2.0
+  },
+  "alerts": {
+    "average_cpu_cores": 4.0,
+    "peak_rss_bytes": 4294967296,
+    "total_io_bytes": 42949672960
+  },
+  "candidates": [
+    {
+      "id": "baseline-v240",
+      "name": "pidx v0.24.0 (docid-merge multi-term)",
+      "kind": "native_binary",
+      "revision": "4603958",
+      "runtime": "gcc 12.2.0 -O3",
+      "executable_sha256": "d5c54352bf10381201edd5ce224ab7c89c2dd51f8898aac89c427eb276251bfb",
+      "runtime_artifacts": [],
+      "argv": [
+        "<workdir>/build/pidx-compare",
+        "<workdir>/bench/compare/corpus",
+        "<workdir>/bench/compare/auto-bench-baseline.json",
+        "--auto-bench"
+      ],
+      "env": {},
+      "cwd": "<workdir>"
+    },
+    {
+      "id": "candidate-r25",
+      "name": "pidx round 25 (driver intersection, no suffix bound)",
+      "kind": "native_binary",
+      "revision": "4603958+worktree",
+      "runtime": "gcc 12.2.0 -O3",
+      "executable_sha256": "7843511638980a64dd18b1ebdbc02998d8bc0eaa42b4689537f1406872afe4a6",
+      "runtime_artifacts": [],
+      "argv": [
+        "<workdir>/build/pidx-compare",
+        "<workdir>/bench/compare/corpus",
+        "<workdir>/bench/compare/auto-bench-candidate.json",
+        "--auto-bench"
+      ],
+      "env": {},
+      "cwd": "<workdir>"
+    }
+  ]
+}

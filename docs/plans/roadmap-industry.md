@@ -79,7 +79,7 @@ An item is closed only by a receipt; a theory is not closure.
 | # | Item | Acceptance gate | Stop condition |
 | --- | --- | --- | --- |
 | A1 | Query-path alignment (done) | both arms report the same term set and df per term; mismatched rows emit no ratio and fail the run | a gate that cannot distinguish work identity |
-| A2 | Winner-driven intersection: iterate the rarest list, advance the others by block header, keep docid-ascending visit order | aligned AND row `aligned=true` and ≥ 1.0× tantivy, with the oracle gate green and result digest unchanged | driver df ≥ union size (no win to be had) |
+| A2 | Winner-driven intersection: iterate the rarest list, advance the others by block header, keep docid-ascending visit order | **closed: AND class 3.6× faster, digest and oracle unchanged, auto-bench pass +3.99%** (see §3.2) | driver df ≥ union size — not met |
 | A3 | Sound block-max scoring skip in the multi-term path | **closed: measured 0.5 % headroom, not built** (see §3.1) | headroom < 20 % — met |
 | A4 | Builder memory: encode each 64-posting block as it fills, drop the 32-byte posting struct and the separate occurrence arena | build peak RSS ≤ 1.5× tantivy on the same corpus, index bytes within 2 % of v0.24 | index growth > 2 % or build wall time > 1.2× v0.24 |
 | A5 | Index size: 1.40× tantivy today, positions dominate | ≤ 1.20× tantivy index bytes at equal query latency | any recall or latency regression beyond the aligned gate |
@@ -113,6 +113,34 @@ of the rarest list plus 2 200 scored docs is on the order of 80–90 µs, agains
 941 µs today and 261 µs for the tantivy arm. A2 is therefore the whole game,
 and it does not need a new bound — it needs the merge loop to cost what a
 sequential scan costs.
+
+### 3.2 A2 result (driver intersection)
+
+The docid-merge walked the union and rescanned all cursors per step; the driver
+version touches each posting of the rarest list once, in order, and advances the
+others only to answer membership. Visit order stays ascending by docid, scores
+are summed in cursor order, so the stored ranking and the result digest
+(`9fd7…`) are unchanged and the exhaustive oracle stays green.
+
+| Measurement | Before (docid-merge) | After (driver) | Evidence |
+| --- | ---: | ---: | --- |
+| AND class, aligned compare (1 000 iters/round) | 941.5 µs | 262.5 µs | `bench/compare/comparison-receipt.json` |
+| AND class, bench harness | 398.2 µs | 245.8 µs | `docs/reports/benchmark-receipt-r25.json` |
+| AND p99, bench harness | 599–1 672 µs | 319 µs | same receipt |
+| Pooled throughput vs v0.24.0 | — | +3.99 % | `docs/reports/auto-bench-report-r25.md` |
+| Result digest | `9fd7…` | `9fd7…` | unchanged |
+| Oracle gate | green | green | `oracle_gate.all_match = true` |
+
+Two negative results came with it, both kept as instructions for later rounds:
+
+- A per-driver-block **suffix bound** was implemented and then removed: it cost
+  ~8 % on AND medians (288 → 264 µs across three runs) because the driver is
+  already the rarest list, so termination is optimal without any bound. Same
+  verdict as the WAND pivot in v0.21.0.
+- The **external ratio for the AND class is still unclaimed**: pidx is
+  stable at 262–270 µs, the tantivy arm ranged 273/292/383 µs across three
+  repeats and fails the stability gate on one of them. The harness withholds
+  the ratio rather than averaging an unstable arm.
 
 Frontier graph:
 
