@@ -255,13 +255,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let reader = index.reader()?;
     let searcher = reader.searcher();
 
-    let queries = [
-        "term_99",
-        "term100",
-        "term_3",
-        "term_999",
-        "term100 term_99",
-    ];
+    let default_queries = ["term_99", "term100", "term_3", "term_999", "term100 term_99"];
+    let queries_file = corpus_dir.join("queries.txt");
+    let queries_owned: Vec<String> = if queries_file.exists() {
+        fs::read_to_string(&queries_file)
+            .unwrap_or_default()
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let queries: Vec<&str> = if !queries_owned.is_empty() {
+        queries_owned.iter().map(|s| s.as_str()).collect()
+    } else {
+        default_queries.to_vec()
+    };
     let rounds = 3usize;
     let iters = 200usize;
 

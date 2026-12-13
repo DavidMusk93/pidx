@@ -1,0 +1,221 @@
+{
+  "schema": "pidx-compare-receipt.v1",
+  "git_rev": "ec82c88",
+  "corpus": {
+    "docs": 924,
+    "bytes": 13697129
+  },
+  "pidx": {
+    "build_seconds": 2.419,
+    "index_bytes": 7971108,
+    "terms": 44509
+  },
+  "tantivy": {
+    "version": "0.22.1",
+    "writer_threads": 1,
+    "distinct_terms_approx": 43822,
+    "build_seconds": 2.413,
+    "index_bytes": 3932089
+  },
+  "queries": [
+    {
+      "query": "pidx_builder_add_doc",
+      "pidx_median_us": 47.55,
+      "tantivy_median_us": 16.7,
+      "pidx_p95_us": 59.13,
+      "tantivy_p95_us": 24.27,
+      "speedup_median_x": 0.35,
+      "pidx_stable": true,
+      "tantivy_stable": true,
+      "recall_at_10_vs_tantivy": 1.0,
+      "pidx_top10": [
+        16,
+        923,
+        9,
+        20
+      ],
+      "tantivy_top10": [
+        16,
+        9,
+        923,
+        20
+      ]
+    },
+    {
+      "query": "inverted_index",
+      "pidx_median_us": 31.39,
+      "tantivy_median_us": 10.54,
+      "pidx_p95_us": 40.92,
+      "tantivy_p95_us": 19.35,
+      "speedup_median_x": 0.34,
+      "pidx_stable": false,
+      "tantivy_stable": true,
+      "recall_at_10_vs_tantivy": 1.0,
+      "pidx_top10": [
+        923
+      ],
+      "tantivy_top10": [
+        923
+      ]
+    },
+    {
+      "query": "search_json",
+      "pidx_median_us": 63.66,
+      "tantivy_median_us": 14.45,
+      "pidx_p95_us": 90.06,
+      "tantivy_p95_us": 11.55,
+      "speedup_median_x": 0.23,
+      "pidx_stable": true,
+      "tantivy_stable": true,
+      "recall_at_10_vs_tantivy": 1.0,
+      "pidx_top10": [
+        923,
+        10,
+        3
+      ],
+      "tantivy_top10": [
+        923,
+        10,
+        3
+      ]
+    },
+    {
+      "query": "BM25",
+      "pidx_median_us": 1.35,
+      "tantivy_median_us": 3.81,
+      "pidx_p95_us": 1.95,
+      "tantivy_p95_us": 3.67,
+      "speedup_median_x": 2.82,
+      "pidx_stable": false,
+      "tantivy_stable": true,
+      "recall_at_10_vs_tantivy": 1.0,
+      "pidx_top10": [
+        923,
+        16,
+        9,
+        20,
+        10
+      ],
+      "tantivy_top10": [
+        923,
+        16,
+        9,
+        20,
+        10
+      ]
+    },
+    {
+      "query": "tokenize",
+      "pidx_median_us": 2.69,
+      "tantivy_median_us": 7.92,
+      "pidx_p95_us": 2.42,
+      "tantivy_p95_us": 9.47,
+      "speedup_median_x": 2.94,
+      "pidx_stable": true,
+      "tantivy_stable": false,
+      "recall_at_10_vs_tantivy": 0.9,
+      "pidx_top10": [
+        649,
+        653,
+        645,
+        923,
+        16,
+        628,
+        664,
+        650,
+        629,
+        323
+      ],
+      "tantivy_top10": [
+        649,
+        645,
+        653,
+        923,
+        16,
+        628,
+        664,
+        650,
+        328,
+        629
+      ]
+    },
+    {
+      "query": "merge_flush_block",
+      "pidx_median_us": 46.46,
+      "tantivy_median_us": 12.9,
+      "pidx_p95_us": 60.29,
+      "tantivy_p95_us": 26.44,
+      "speedup_median_x": 0.28,
+      "pidx_stable": true,
+      "tantivy_stable": true,
+      "recall_at_10_vs_tantivy": 1.0,
+      "pidx_top10": [
+        923,
+        20
+      ],
+      "tantivy_top10": [
+        923,
+        20
+      ]
+    },
+    {
+      "query": "normalize_rel_path",
+      "pidx_median_us": 77.06,
+      "tantivy_median_us": 14.19,
+      "pidx_p95_us": 119.16,
+      "tantivy_p95_us": 23.56,
+      "speedup_median_x": 0.18,
+      "pidx_stable": true,
+      "tantivy_stable": true,
+      "recall_at_10_vs_tantivy": 1.0,
+      "pidx_top10": [
+        923,
+        3,
+        4,
+        10
+      ],
+      "tantivy_top10": [
+        923,
+        3,
+        4,
+        10
+      ]
+    },
+    {
+      "query": "AppState",
+      "pidx_median_us": 44.95,
+      "tantivy_median_us": 13.04,
+      "pidx_p95_us": 67.72,
+      "tantivy_p95_us": 14.28,
+      "speedup_median_x": 0.29,
+      "pidx_stable": true,
+      "tantivy_stable": true,
+      "recall_at_10_vs_tantivy": 1.0,
+      "pidx_top10": [
+        44,
+        56,
+        54,
+        41,
+        53,
+        10,
+        43,
+        58,
+        6,
+        5
+      ],
+      "tantivy_top10": [
+        44,
+        56,
+        54,
+        41,
+        53,
+        10,
+        43,
+        58,
+        6,
+        5
+      ]
+    }
+  ],
+  "generated_at_unix": 1797146985
+}

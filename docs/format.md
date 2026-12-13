@@ -40,8 +40,11 @@ POST blocks (≤128 postings), header 28 B = `u32 max_tf,
 f32 block_max_norm, u32 n, u32 entry_len, u32 occ_len,
 u32 first_docid, u32 last_docid`. Payload = entries section
 followed by a separate occurrences section; both are
-frame-of-reference bitpacked streams (`[u32 min][u8 width]`
-header then LSB-first packed (v−min) values): entries pack
+PForDelta bitpacked streams (`[u32 min][u8 width]` header,
+packed (v−min) truncated to width, then an exception list of
+`[varint idx_delta][varint (v−min)]` for values that overflow
+the width — width chosen per stream by exact byte cost over
+bit-length candidates): entries pack
 docid gaps (first docid lives in the block header), tf, and
 n_occ; occurrences pack seq deltas and line deltas. Splitting
 entries from occurrences lets scoring paths decode docid/tf

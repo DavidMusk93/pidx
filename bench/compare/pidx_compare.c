@@ -138,9 +138,33 @@ int main(int argc, char **argv) {
         return 1;
     pidx_scratch *s = pidx_scratch_new();
 
-    static const char *queries[] = {"term_99", "term100", "term_3",
-                                    "term_999", "term100 term_99"};
-    const int n_queries = 5;
+    static const char *default_queries[] = {"term_99", "term100", "term_3",
+                                            "term_999", "term100 term_99"};
+    static char file_queries[32][256];
+    const char *queries[32];
+    int n_queries = 5;
+    for (int i = 0; i < 5; i++)
+        queries[i] = default_queries[i];
+    {
+        char qpath[1100];
+        snprintf(qpath, sizeof qpath, "%s/queries.txt", dir);
+        FILE *qf = fopen(qpath, "r");
+        if (qf) {
+            int nq = 0;
+            while (nq < 32 && fgets(file_queries[nq], sizeof file_queries[nq], qf)) {
+                size_t l = strlen(file_queries[nq]);
+                while (l && (file_queries[nq][l - 1] == '\n' || file_queries[nq][l - 1] == '\r'))
+                    file_queries[nq][--l] = '\0';
+                if (l) {
+                    queries[nq] = file_queries[nq];
+                    nq++;
+                }
+            }
+            fclose(qf);
+            if (nq)
+                n_queries = nq;
+        }
+    }
     double *lat = (double *)malloc(sizeof(double) * ITERS);
 
     FILE *out = fopen(out_path, "w");

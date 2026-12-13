@@ -27,9 +27,14 @@ def run(cmd, **kw):
 
 def main() -> int:
     corpus = HERE / "corpus"
-    n_docs = int(sys.argv[1]) if len(sys.argv) > 1 else 20000
-    if not (corpus / "file00000.txt").exists():
-        run(["python3", str(HERE / "gen_corpus.py"), str(corpus), str(n_docs)])
+    receipt_name = "comparison-receipt.json"
+    if len(sys.argv) > 1 and Path(sys.argv[1]).is_dir():
+        corpus = Path(sys.argv[1])
+        receipt_name = f"comparison-{corpus.name}-receipt.json"
+    else:
+        n_docs = int(sys.argv[1]) if len(sys.argv) > 1 else 20000
+        if not (corpus / "file00000.txt").exists():
+            run(["python3", str(HERE / "gen_corpus.py"), str(corpus), str(n_docs)])
 
     # pidx side (already-built binary expected via make, else build it)
     pidx_bin = ROOT / "build" / "pidx-compare"
@@ -91,7 +96,7 @@ def main() -> int:
         "queries": rows,
         "generated_at_unix": int(time.time()),
     }
-    out = HERE / "comparison-receipt.json"
+    out = HERE / receipt_name
     out.write_text(json.dumps(receipt, indent=2))
     print(f"receipt: {out}")
     for r in rows:

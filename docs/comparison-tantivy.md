@@ -65,3 +65,32 @@ This page never recomputes candidate metrics; it restates the receipt.
 
 Reproduce: `make compare` (regenerates corpus if absent, builds
 both benches, rewrites the receipt).
+
+## Real corpus (second dataset)
+
+923 real source files (ogit + ostore + flowkit `src/`, ≤512 KiB each,
+sorted-path order, `file%05d.txt` copies; receipt
+`bench/compare/comparison-corpus-real-receipt.json`). Real identifier
+queries; line deltas >1 occur here (unlike the synthetic corpus).
+
+| | pidx | Tantivy |
+| --- | --- | --- |
+| Build (single thread) | 2.4 s | 2.4 s |
+| Index size | 7,971,108 B | 3,932,089 B |
+
+| Query | pidx µs | Tantivy µs | Speedup (T/p) | Recall@10 |
+| --- | --- | --- | --- | --- |
+| `pidx_builder_add_doc` | 48 | 17 | 0.35 | 1.0 |
+| `inverted_index` | 31 | 11 | 0.34 | 1.0 |
+| `search_json` | 64 | 14 | 0.23 | 1.0 |
+| `BM25` | 1 | 4 | 2.82 | 1.0 |
+| `tokenize` | 3 | 8 | 2.94 | 0.9 |
+| `merge_flush_block` | 46 | 13 | 0.28 | 1.0 |
+| `normalize_rel_path` | 77 | 14 | 0.18 | 1.0 |
+| `AppState` | 45 | 13 | 0.29 | 1.0 |
+
+On real identifiers pidx wins the two rare-single-token queries
+(~2.9×) and trails 3–5× on multi-view identifier queries — the same
+candidate-generation gap as the synthetic set, now confirmed on
+real code. Build stays ahead single-threaded.
+

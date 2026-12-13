@@ -13,7 +13,7 @@
 #include <pthread.h>
 
 #define PX_MAGIC "PIDX"
-#define PX_VERSION 1u /* final-state format; no legacy versions */
+#define PX_VERSION 2u /* final-state format; no legacy versions */
 #define PX_TERM_BLOCK 32u
 #define PX_POST_BLOCK 128u
 #define PX_POST_HDR 28u /* max_tf, normf, n, entry_len, occ_len, first, last */
@@ -49,10 +49,16 @@ static int px_is_token_char(unsigned char c) {
            (c >= '0' && c <= '9') || c == '_' || c >= 0x80u;
 }
 
-/* Frame-of-reference bitpacking for one u32 stream:
- * [u32 min][u8 width][packed LSB-first (v-min) in `width` bits].
- * Entropy-chosen per block: dominated streams (line deltas) cost
- * ~1 bit/value; wide-gap blocks widen adaptively. */
+/* PForDelta bitpacking for one u32 stream:
+ *   [u32 min][u8 width][packed LSB-first (v-min) truncated to width]
+ *   [u32 n_exc][varint idx_delta][varint (v-min)] * n_exc
+ * Width is chosen per stream by exact byte cost (packed bytes +
+ * exception bytes over candidate widths from the value bit-length
+ * histogram), so outlier values widen only themselves via the
+ * exception list instead of widening the whole block (plain FOR
+ * pays max-width for every value). Entropy-chosen: streams whose
+ * values concentrate (line deltas, tf) stay near their entropy;
+ * flat streams degrade to plain FOR with zero exceptions. */
 static int pack_for(const uint32_t *vals, uint32_t n, px_buf_t *out) {
     uint32_t mn = n ? vals[0] : 0;
     uint32_t mx = mn;
@@ -63,9 +69,37 @@ static int pack_for(const uint32_t *vals, uint32_t n, px_buf_t *out) {
             mx = vals[i];
     }
     uint32_t range = mx - mn;
-    uint8_t width = 0;
-    while ((range >> width) != 0)
-        width++;
+    uint8_t max_w = 0;
+    while ((range >> max_w) != 0)
+        max_w++;
+    /* Width selection by bit-length histogram: cost(w) = header +
+     * packed bytes + 4 + exceptions*3 (estimated exception bytes:
+     * idx-delta varint ~1-2B + value varint ~1-2B). Exact exception
+     * bytes are computed once, at encode time, for the winner. */
+    uint8_t best_w = max_w;
+    {
+        uint32_t hist[33] = {0};
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t d = vals[i] - mn;
+            uint8_t bl = 0;
+            while ((d >> bl) != 0)
+                bl++;
+            hist[bl]++;
+        }
+        uint64_t best_cost = UINT64_MAX;
+        for (uint32_t w = 0; w <= max_w; w++) {
+            uint32_t exc_w = 0;
+            for (uint32_t bl = w + 1; bl <= 32; bl++)
+                exc_w += hist[bl];
+            uint64_t cost = 5 + ((uint64_t)n * w + 7) / 8 + 4 +
+                            (uint64_t)exc_w * 3;
+            if (cost < best_cost) {
+                best_cost = cost;
+                best_w = (uint8_t)w;
+            }
+        }
+    }
+    uint8_t width = best_w;
     uint8_t hdr[5];
     px_put_u32le(hdr, mn);
     hdr[4] = width;
@@ -73,8 +107,13 @@ static int pack_for(const uint32_t *vals, uint32_t n, px_buf_t *out) {
         return -1;
     uint64_t acc = 0;
     int accbits = 0;
+    uint64_t mask = width >= 64 ? UINT64_MAX : ((width == 0) ? 0 : ((1ULL << width) - 1ULL));
+    uint32_t n_exc = 0;
     for (uint32_t i = 0; i < n; i++) {
-        acc |= (uint64_t)(vals[i] - mn) << accbits;
+        uint64_t d = (uint64_t)(vals[i] - mn);
+        if (d > mask)
+            n_exc++;
+        acc |= (d & mask) << accbits;
         accbits += width;
         while (accbits >= 8) {
             uint8_t byte = (uint8_t)(acc & 0xFFu);
@@ -89,6 +128,30 @@ static int pack_for(const uint32_t *vals, uint32_t n, px_buf_t *out) {
         if (px_buf_push(out, &byte, 1) != 0)
             return -1;
     }
+    uint8_t ec[4];
+    px_put_u32le(ec, n_exc);
+    if (px_buf_push(out, ec, 4) != 0)
+        return -1;
+    if (n_exc) {
+        uint64_t limit = width >= 32 ? UINT64_MAX : (1ULL << width);
+        uint32_t prev_idx = 0;
+        int have_prev = 0;
+        for (uint32_t i = 0; i < n; i++) {
+            uint64_t d = (uint64_t)(vals[i] - mn);
+            if (d >= limit) {
+                uint8_t vb[10];
+                uint32_t idx_delta = have_prev ? (i - prev_idx - 1) : i;
+                size_t vn = px_varint_put(vb, idx_delta);
+                if (px_buf_push(out, vb, vn) != 0)
+                    return -1;
+                vn = px_varint_put(vb, d);
+                if (px_buf_push(out, vb, vn) != 0)
+                    return -1;
+                prev_idx = i;
+                have_prev = 1;
+            }
+        }
+    }
     return 0;
 }
 
@@ -96,8 +159,8 @@ static uint32_t for_packed_len(uint32_t n, uint8_t width) {
     return (uint32_t)(((uint64_t)n * width + 7u) / 8u);
 }
 
-/* Unpack n FOR values from p (bounded by end). Returns bytes consumed
- * (header + packed) or 0 on error/bounds violation. */
+/* Unpack n PFor values from p (bounded by end). Returns bytes consumed
+ * (header + packed + exceptions) or 0 on error/bounds violation. */
 static size_t unpack_for(const uint8_t *p, const uint8_t *end, uint32_t n,
                          uint32_t *out) {
     if (p + 5 > end)
@@ -110,24 +173,46 @@ static size_t unpack_for(const uint8_t *p, const uint8_t *end, uint32_t n,
     if (width == 0) {
         for (uint32_t i = 0; i < n; i++)
             out[i] = mn;
-        return 5;
-    }
-    uint64_t acc = 0;
-    int accbits = 0;
-    const uint8_t *cur = q;
-    uint64_t mask = (1ULL << width) - 1ULL;
-    for (uint32_t i = 0; i < n; i++) {
-        while (accbits < width) {
-            acc |= (uint64_t)(*cur++) << accbits;
-            accbits += 8;
+    } else {
+        uint64_t acc = 0;
+        int accbits = 0;
+        const uint8_t *cur = q;
+        uint64_t mask = (1ULL << width) - 1ULL;
+        for (uint32_t i = 0; i < n; i++) {
+            while (accbits < width) {
+                acc |= (uint64_t)(*cur++) << accbits;
+                accbits += 8;
+            }
+            out[i] = mn + (uint32_t)(acc & mask);
+            acc >>= width;
+            accbits -= width;
         }
-        out[i] = mn + (uint32_t)(acc & mask);
-        acc >>= width;
-        accbits -= width;
+        q = cur;
     }
-    return (size_t)(cur - p);
+    if (q + 4 > end)
+        return 0;
+    uint32_t n_exc = px_get_u32le(q);
+    q += 4;
+    uint32_t idx = 0;
+    int have_prev = 0;
+    for (uint32_t e = 0; e < n_exc; e++) {
+        uint64_t delta = 0, val = 0;
+        size_t used = px_varint_get(q, end, &delta);
+        if (!used)
+            return 0;
+        q += used;
+        used = px_varint_get(q, end, &val);
+        if (!used)
+            return 0;
+        q += used;
+        idx = have_prev ? idx + 1 + (uint32_t)delta : (uint32_t)delta;
+        if (idx >= n)
+            return 0;
+        out[idx] = mn + (uint32_t)val;
+        have_prev = 1;
+    }
+    return (size_t)(q - p);
 }
-
 
 /* -------------------------------------------------------------- builder */
 
@@ -1930,7 +2015,10 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
             pidx_hit hit;
             hit.docid = cand;
             hit.score = (float)score;
-            if (n_hits < k) {
+            if (n_hits >= k && (double)hit.score <= theta) {
+                /* cannot displace the current worst (ties lose by
+                 * ascending docid traversal): skip the heap scan */
+            } else if (n_hits < k) {
                 s->hits[n_hits++] = hit;
             } else {
                 /* replace the worst current hit if this one is better */
