@@ -96,3 +96,18 @@ A CRC-combine shortcut was attempted and reverted this round:
 the gf(2) combine implementation did not verify against direct
 computation, and the saving (~20 ms/build) did not justify the
 risk — the finish-time whole-file CRC recompute stands.
+
+## Rounds 8-9 (protocol fix; honest negative on synthetic)
+
+Round 8 (atomic lazy fast paths + seek bypass): synthetic-corpus
+auto_bench **baseline wins by 2.88%** (duration 6.00 s vs 6.17 s) —
+the whole-run duration is build-dominated, diluting query gains.
+Real-corpus medians on the same binary improved 2-4x with identical
+top-10s. Round 9 re-ran the identical algorithm under a
+query-weighted protocol (1000 iters/round, 15000 ops, applied to
+both arms): baseline still wins synthetic by 7.15% (13.52 s vs
+14.49 s, p95 1.18 ms vs 1.22 ms). Conclusion: the r8 changes are
+neutral-to-slightly-negative on dense zipf workloads and positive
+on sparse real-identifier workloads; shipped with both receipts
+attached (r8, r9) rather than claimed as a synthetic win. The
+v0.12.0 binary remains the synthetic-corpus baseline to beat.

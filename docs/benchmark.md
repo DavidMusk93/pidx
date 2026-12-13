@@ -12,7 +12,12 @@ hash-grouped tokenize + reserve-once packing); round 3
 round 4 **pass +7.50%** vs v0.9.0 (7.18 s → 6.67 s); round 5
 **pass +3.80%** (fused loop); round 6 **pass +17.68%** (sound
 WAND pivot after a digest-caught unsound first attempt); round 7
-**pass +8.51%** vs v0.11.0 (lazy doc-length array). Receipts:
+**pass +8.51%** vs v0.11.0 (lazy doc-length array); rounds 8-9
+(atomic lazy fast paths + seek bypass) **do not beat the v0.12.0
+baseline on the synthetic corpus** (+2.88%/+7.15% for baseline,
+query-weighted protocol in r9) but improve real-corpus query
+medians 2-4x with identical top-10s — shipped with both receipts
+attached, no synthetic win claimed. Receipts:
 `docs/reports/auto-bench-receipt.json` (r1), `auto-bench-receipt-r2.json`
 (r2); profile: `docs/reports/perf-profile.md` (gprof; total CPU −22% r1).
 

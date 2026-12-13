@@ -2,15 +2,15 @@
   "engine": "pidx",
   "docs": 20000,
   "corpus_bytes": 69029413,
-  "build_seconds": 3.576,
+  "build_seconds": 3.712,
   "index_bytes": 26283428,
-  "open_median_us": 26.4,
+  "open_median_us": 20.4,
   "terms": 1249,
   "queries": [
-    {"query": "term_99", "p50_us": 521.23, "p95_us": 589.20, "p99_us": 632.61, "median_us": 530.43, "rel_mad": 0.0028, "stable": true, "top10": [7042,8177,18695,19764,9485,10966,14603,14947,4315,9873], "metrics_per_query": {"blocks_seen": 259, "blocks_skipped": 59, "blocks_decoded": 227, "postings_decoded": 29056, "docs_scored": 2802, "suffix_terms_built_total": 3}},
-    {"query": "term100", "p50_us": 199.75, "p95_us": 236.42, "p99_us": 264.80, "median_us": 209.40, "rel_mad": 0.0074, "stable": true, "top10": [18058,11903,13924,7238,6522,8663,16693,5595,8960,11529], "metrics_per_query": {"blocks_seen": 52, "blocks_skipped": 26, "blocks_decoded": 26, "postings_decoded": 3328, "docs_scored": 3328, "suffix_terms_built_total": 0}},
-    {"query": "term_3", "p50_us": 416.47, "p95_us": 472.04, "p99_us": 527.58, "median_us": 437.52, "rel_mad": 0.0087, "stable": true, "top10": [10345,5345,11186,18806,15097,254,7262,5981,4927,9556], "metrics_per_query": {"blocks_seen": 265, "blocks_skipped": 162, "blocks_decoded": 264, "postings_decoded": 33792, "docs_scored": 4352, "suffix_terms_built_total": 1}},
-    {"query": "term_999", "p50_us": 496.65, "p95_us": 545.41, "p99_us": 574.73, "median_us": 511.94, "rel_mad": 0.0232, "stable": true, "top10": [18614,17023,18719,4466,12198,10567,1326,8461,18455,9608], "metrics_per_query": {"blocks_seen": 249, "blocks_skipped": 58, "blocks_decoded": 217, "postings_decoded": 27776, "docs_scored": 2560, "suffix_terms_built_total": 2}},
-    {"query": "term100 term_99", "p50_us": 1119.41, "p95_us": 1353.43, "p99_us": 1717.33, "median_us": 1102.20, "rel_mad": 0.0144, "stable": true, "top10": [9873,5595,18228,3706,10966,16880,12459,5472,11687,2363], "metrics_per_query": {"blocks_seen": 312, "blocks_skipped": 0, "blocks_decoded": 312, "postings_decoded": 39719, "docs_scored": 2200, "suffix_terms_built_total": 1}}
+    {"query": "term_99", "p50_us": 536.06, "p95_us": 641.73, "p99_us": 1088.10, "median_us": 557.51, "rel_mad": 0.0034, "stable": true, "top10": [7042,8177,18695,19764,9485,10966,14603,14947,4315,9873], "metrics_per_query": {"blocks_seen": 259, "blocks_skipped": 59, "blocks_decoded": 227, "postings_decoded": 29056, "docs_scored": 2802, "suffix_terms_built_total": 3}},
+    {"query": "term100", "p50_us": 201.54, "p95_us": 238.72, "p99_us": 286.08, "median_us": 210.68, "rel_mad": 0.0015, "stable": true, "top10": [18058,11903,13924,7238,6522,8663,16693,5595,8960,11529], "metrics_per_query": {"blocks_seen": 52, "blocks_skipped": 26, "blocks_decoded": 26, "postings_decoded": 3328, "docs_scored": 3328, "suffix_terms_built_total": 0}},
+    {"query": "term_3", "p50_us": 427.14, "p95_us": 511.49, "p99_us": 720.09, "median_us": 441.58, "rel_mad": 0.0050, "stable": true, "top10": [10345,5345,11186,18806,15097,254,7262,5981,4927,9556], "metrics_per_query": {"blocks_seen": 265, "blocks_skipped": 162, "blocks_decoded": 264, "postings_decoded": 33792, "docs_scored": 4352, "suffix_terms_built_total": 1}},
+    {"query": "term_999", "p50_us": 495.20, "p95_us": 657.74, "p99_us": 885.99, "median_us": 521.66, "rel_mad": 0.0276, "stable": true, "top10": [18614,17023,18719,4466,12198,10567,1326,8461,18455,9608], "metrics_per_query": {"blocks_seen": 249, "blocks_skipped": 58, "blocks_decoded": 217, "postings_decoded": 27776, "docs_scored": 2560, "suffix_terms_built_total": 2}},
+    {"query": "term100 term_99", "p50_us": 1154.54, "p95_us": 2907.46, "p99_us": 3543.85, "median_us": 1153.22, "rel_mad": 0.0167, "stable": true, "top10": [9873,5595,18228,3706,10966,16880,12459,5472,11687,2363], "metrics_per_query": {"blocks_seen": 312, "blocks_skipped": 0, "blocks_decoded": 312, "postings_decoded": 39719, "docs_scored": 2200, "suffix_terms_built_total": 1}}
   ]
 }
