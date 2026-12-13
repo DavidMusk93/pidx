@@ -36,7 +36,7 @@ the block. The reader builds a block directory at open (offsets +
 first-term slices) and binary-searches it; lookup decodes at most one
 32-term block.
 
-POST blocks (≤128 postings), header 28 B = `u32 max_tf,
+POST blocks (≤64 postings), header 28 B = `u32 max_tf,
 f32 block_max_norm, u32 n, u32 entry_len, u32 occ_len,
 u32 first_docid, u32 last_docid`. Payload = entries section
 followed by a separate occurrences section; both are

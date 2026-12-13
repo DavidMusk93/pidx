@@ -146,3 +146,23 @@ dense candidates raise theta quickly anyway. **Reverted** to
 the round-12 code (block size 64, PX_VERSION=3); receipts kept
 as evidence. A sparse-only variant (monotonic seek-fill, no
 re-decode) remains a documented future experiment, not shipped.
+
+## Round 14 (v0.16.0): POSI split — first-principles layout change
+
+Section ledger showed occurrences at 48-52% of the file while
+ranked search never reads them. v4 moves all occurrence payloads
+to a separate POSI section (block order, addressed by per-term
+`occ_base` in the 16-byte TERM entry); POST carries entries only,
+so the ranked scan walks a contiguous half-size stream and POSI
+pages are never faulted in unless phrase mode asks for them.
+
+| Corpus | POST before | POST after | POSI |
+| --- | --- | --- | --- |
+| real 923 files | 6.99 MB (87%) | 3.01 MB (37%) | 3.99 MB |
+| synthetic 20k | 30.4 MB (98%) | 14.2 MB (46%) | 16.2 MB |
+
+auto_bench round 14 vs v0.15.0: **pass +10.54%** (duration
+15.03 s -> 13.60 s, identical digest on all five queries).
+Negative results recorded in the same session: delta-of-delta
+docid gaps raise entropy (562 KB vs 423 KB synthetic, 161 KB vs
+138 KB real) and were not implemented.

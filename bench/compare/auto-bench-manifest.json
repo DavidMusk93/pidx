@@ -78,12 +78,12 @@
       "cwd": "<workdir>"
     },
     {
-      "id": "candidate-r12",
-      "name": "pidx perf round 12 (block size 64)",
+      "id": "candidate-r14",
+      "name": "pidx round 14 (POSI split: occurrences out of POST)",
       "kind": "native_binary",
-      "revision": "88ae8e824cf90e8cb52b063d7c45f96c84694cec",
+      "revision": "9d255023b0324d03c8bb9fa7ddcee2cebddadf23",
       "runtime": "gcc 12.2.0 -O3",
-      "executable_sha256": "861ac61f9a1095cd3a4c0e9ad7044e8f7ad1b625d6639ffdffb4f2b9bc94c8ec",
+      "executable_sha256": "056d981868d996b95bb7cc07cc2e93f1e1e55e3691876eefc9b69ab0ec066600",
       "runtime_artifacts": [],
       "argv": [
         "<workdir>/build/pidx-compare",
