@@ -19,7 +19,11 @@ rounds 8-9
 baseline on the synthetic corpus** (+2.88%/+7.15% for baseline,
 query-weighted protocol in r9) but improve real-corpus query
 medians 2-4x with identical top-10s — shipped with both receipts
-attached, no synthetic win claimed. Receipts:
+attached, no synthetic win claimed. Round 21 **disqualified** on the
+synthetic corpus (digest caught unsound pruning; shipped as the v0.21.0
+correctness fix, no perf claim). Round 22 **pass +5.03%** vs `1af1ff4`
+(single-term theta gating; both arms eligible, identical digest, oracle
+gate green): `docs/reports/auto-bench-receipt-r22.json`. Receipts:
 `docs/reports/auto-bench-receipt.json` (r1), `auto-bench-receipt-r2.json`
 (r2); profile: `docs/reports/perf-profile.md` (gprof; total CPU −22% r1).
 
@@ -126,3 +130,34 @@ disagrees on the same queries.
 Cost of the oracle is a full posting scan (0.8–2.0 ms per query on the
 20k-doc synthetic corpus vs 0.13–1.36 ms for the fast path), so it is
 measuring infrastructure only — never a serving path.
+
+## Round 22 (theta gating in the single-term path)
+
+The single-term path recomputed theta (the worst of the k current hits) after
+*every* scored doc once k hits existed, i.e. a 10-entry scan per doc, even for
+docs that could not enter the top-k. The multi-term path already gated both
+steps; this round makes the single-term path match:
+
+| Step | Before | After |
+| --- | --- | --- |
+| Insert decision | full worst-scan per doc | O(1) reject when `score <= theta` |
+| Worst-scan | per doc | only on an actual replacement |
+| Theta recompute | per doc | only on an actual replacement |
+
+Theta may lag the true worst hit between recomputes, which only makes the
+`idf * block_max_norm <= theta` block skip more conservative: skipping stays
+sound, and the ordering rule (score desc, docid asc) is unchanged, so the
+result digest is untouched (`bc0895...`, identical for both arms).
+
+Evidence:
+
+| Artifact | Result |
+| --- | --- |
+| Per-query bench (`docs/reports/benchmark-receipt-r22.json`) | `term100` 159.7 → 41.6 µs median (3.8×); other classes 1–3%; oracle match on all five queries |
+| Auto-bench (`docs/reports/auto-bench-report-r22.md`) | pass, +5.03% margin over 1af1ff4 (862 → 906 searches/s), both arms eligible, identical digest, MAD inside the 0.10 gate |
+| Oracle gate | `oracle_gate.all_match = true` in the round-22 bench receipt; both arms carry the exhaustive reference comparison |
+
+Known residual: pooled p99 in this receipt is 1.53 → 2.24 ms, i.e. the
+per-query win did not come with a tail-latency win on this run; the declared
+required metric is latency_p999, and the saturated-df classes still dominate
+the tail. Do not read this round as a tail-latency improvement.

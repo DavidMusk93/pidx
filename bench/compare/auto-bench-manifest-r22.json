@@ -1,0 +1,98 @@
+{
+  "schema_version": 1,
+  "benchmark_id": "pidx-perf-loop",
+  "template": false,
+  "objective": "Continuous optimization gate: a pidx candidate must beat the round-22 baseline (1af1ff4) on throughput with an identical result digest, passing MAD stability and the declared 2.0% margin. Correctness now also requires the exhaustive oracle gate (oracle_match) in both arms.",
+  "workload": {
+    "name": "pidx compare corpus: 5 queries x 3 rounds x 1000 iters in auto-bench mode (build included per run)",
+    "unit": "searches",
+    "expected_operations": 15000,
+    "expected_result_digest": "bc0895463977f1a1dca41b7808d25cdadfaa17764bea3ac11672b2ee344ed68d",
+    "payload_distribution": "20000 docs / 69029413 bytes synthetic zipf code-like corpus (bench/compare/gen_corpus.py, FNV-1a64 0xefe368749fe9d6d9), identical for both arms",
+    "concurrency": 1,
+    "connections": 0,
+    "tls": false,
+    "max_errors": 0,
+    "required_metrics": [
+      "latency_p999"
+    ],
+    "required_metadata": [
+      "blocks_decoded",
+      "blocks_skipped",
+      "build_seconds",
+      "compiler",
+      "docs_scored",
+      "git_rev",
+      "index_bytes"
+    ],
+    "in_process": true
+  },
+  "environment": {
+    "hostname": "benchmark-host",
+    "cpu_affinity": "0",
+    "numa_policy": "none (single-node container, declared only)",
+    "notes": [
+      "3GB RAM host: page-cache pressure is part of the measured environment",
+      "each run rebuilds the index (build_seconds in metadata is evidence, latency_ms covers queries)",
+      "digest binds top-10 docid lists per query; any ranking change fails closed"
+    ]
+  },
+  "execution": {
+    "warmup_runs": 1,
+    "measurement_runs": 5,
+    "timeout_ms": 600000,
+    "sample_interval_ms": 50,
+    "max_output_bytes": 1048576,
+    "max_relative_mad": 0.1
+  },
+  "scoring": {
+    "performance_weight": 1.0,
+    "efficiency_weight": 0.0,
+    "cpu_second_price": 0.0,
+    "memory_gib_second_price": 0.0,
+    "read_gib_price": 0.0,
+    "write_gib_price": 0.0,
+    "minimum_score_margin_percent": 2.0
+  },
+  "alerts": {
+    "average_cpu_cores": 4.0,
+    "peak_rss_bytes": 4294967296,
+    "total_io_bytes": 42949672960
+  },
+  "candidates": [
+    {
+      "id": "baseline-r22",
+      "name": "pidx baseline (1af1ff4, oracle gate, no theta gating)",
+      "kind": "native_binary",
+      "revision": "1af1ff4",
+      "runtime": "gcc 12.2.0 -O3",
+      "executable_sha256": "e00e0f6267c7f7c55f98ffeaa35895fa2e8e594b4c2f0720ce89bb9e11ca556b",
+      "runtime_artifacts": [],
+      "argv": [
+        "<workdir>/build/pidx-compare",
+        "<workdir>/bench/compare/corpus",
+        "<workdir>/bench/compare/auto-bench-baseline.json",
+        "--auto-bench"
+      ],
+      "env": {},
+      "cwd": "<workdir>"
+    },
+    {
+      "id": "candidate-r22",
+      "name": "pidx round 22 (single-term theta gating)",
+      "kind": "native_binary",
+      "revision": "1af1ff4+worktree",
+      "runtime": "gcc 12.2.0 -O3",
+      "executable_sha256": "1545dcbc91f69916a7dadf73dc6935a0c3848a222f64a0abe2a5ed161c46e151",
+      "runtime_artifacts": [],
+      "argv": [
+        "<workdir>/build/pidx-compare",
+        "<workdir>/bench/compare/corpus",
+        "<workdir>/bench/compare/auto-bench-candidate.json",
+        "--auto-bench"
+      ],
+      "env": {},
+      "cwd": "<workdir>"
+    }
+  ]
+}

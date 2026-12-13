@@ -2271,17 +2271,28 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
                 pidx_hit hit;
                 hit.docid = docid;
                 hit.score = (float)sc;
-                if (n_hits < k) {
+                /* Skip the O(k) worst-scan for hits that cannot enter the
+                 * top-k, and recompute theta only when a replacement
+                 * actually happened (same rule as the multi-term path).
+                 * Theta may lag the true worst hit, which only makes the
+                 * block bound more conservative: skipping stays sound. */
+                int inserted = 0;
+                if (n_hits >= k && (double)hit.score <= theta) {
+                    /* ties lose by ascending docid traversal */
+                } else if (n_hits < k) {
                     s->hits[n_hits++] = hit;
+                    inserted = 1;
                 } else {
                     uint32_t worst_i = 0;
                     for (uint32_t x = 1; x < n_hits; x++)
                         if (hit_worse(&s->hits[x], &s->hits[worst_i]))
                             worst_i = x;
-                    if (hit_worse(&s->hits[worst_i], &hit))
+                    if (hit_worse(&s->hits[worst_i], &hit)) {
                         s->hits[worst_i] = hit;
+                        inserted = 1;
+                    }
                 }
-                if (n_hits >= k) {
+                if (inserted && n_hits >= k) {
                     pidx_hit worst = s->hits[0];
                     for (uint32_t x = 1; x < n_hits; x++)
                         if (hit_worse(&s->hits[x], &worst))
