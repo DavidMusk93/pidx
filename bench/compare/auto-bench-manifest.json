@@ -78,12 +78,12 @@
       "cwd": "<workdir>"
     },
     {
-      "id": "candidate-r15",
-      "name": "pidx round 15 (inline postings df<=4)",
+      "id": "candidate-r16",
+      "name": "pidx round 16 (inline df<=16)",
       "kind": "native_binary",
-      "revision": "dd851b4997b9c702e553dd9955c1cee9a4d73324",
+      "revision": "bef13ac12ebed1d449d149c6e0691c674999a369",
       "runtime": "gcc 12.2.0 -O3",
-      "executable_sha256": "c72b2bea1b1a0f8a95f1c02867a0944139f9a995514ed12f7aff7925de6da425",
+      "executable_sha256": "439127671b3b77acb61b5273c0f96d490853d53abdc531057293c429878fc781",
       "runtime_artifacts": [],
       "argv": [
         "<workdir>/build/pidx-compare",
