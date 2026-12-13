@@ -26,8 +26,10 @@ enum {
     PIDX_ERR_UNSUPPORTED = -7
 };
 
-/* Reader flags. */
-#define PIDX_OPEN_FAST 0x01u /* skip whole-file CRC32C verification */
+/* Reader flags. Default open is lean: no whole-file CRC scan and no
+ * term-directory walk (built lazily on first lookup). */
+#define PIDX_OPEN_FAST 0x01u /* legacy no-op (open is always lean now) */
+#define PIDX_OPEN_VERIFY_CRC 0x02u /* verify whole-file CRC32C at open */
 
 /* Builder flags (tokenization views). */
 #define PIDX_BUILD_NO_CAMEL 0x01u

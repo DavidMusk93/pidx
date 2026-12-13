@@ -494,13 +494,13 @@ static void test_corruption(void) {
         fclose(fp);
     }
     int err = 0;
-    pidx_reader *r = pidx_open(path, 0, &err);
+    /* default open is lean (no CRC scan); VERIFY flag opts in */
+    pidx_reader *r = pidx_open(path, PIDX_OPEN_VERIFY_CRC, &err);
     CHECK(r == NULL && err == PIDX_ERR_CRC, "CRC catches corruption");
     if (r)
         pidx_close(r);
-    /* FAST mode opens (documented trust-the-caller escape hatch) */
-    r = pidx_open(path, PIDX_OPEN_FAST, &err);
-    CHECK(r != NULL, "FAST open skips CRC");
+    r = pidx_open(path, 0, &err);
+    CHECK(r != NULL, "lean open skips CRC by default");
     if (r)
         pidx_close(r);
     remove(path);

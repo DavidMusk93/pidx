@@ -1,7 +1,7 @@
 # pidx vs Tantivy 0.22.1 — same-corpus comparison
 
 Rendered from `bench/compare/comparison-receipt.json`
-(schema `pidx-compare-receipt.v1`, pidx git rev `4fb9438`).
+(schema `pidx-compare-receipt.v1`, pidx git rev `8840d43`).
 This page never recomputes candidate metrics; it restates the receipt.
 
 ## Protocol
@@ -10,24 +10,25 @@ This page never recomputes candidate metrics; it restates the receipt.
   `bench/compare/gen_corpus.py` (byte-identical to `bench/bench.c`,
   FNV-1a64 verified), Zipf vocabulary with snake/camel identifiers.
 - Analyzer parity: Tantivy bench registers a custom tokenizer
-  emitting the same views as pidx (full / snake / camel lowercase,
+  emitting the same views as pidx (full / snake/camel lowercase,
   position = raw token sequence). Query = AND of view terms,
   BM25 k1=1.2 b=0.75 both sides, top-10.
 - Tantivy: 0.22.1, `writer_with_num_threads(1, 50MB)`, commit once
   (multiple segments, no merge — its normal operating point),
   body not stored, docid stored for mapping.
-- pidx: v0.5.0 format v4 (FOR-bitpacked entries + occurrences),
-  single-threaded builder, one snapshot file.
+- pidx: v0.6.0 final single-version format (FOR-bitpacked entries
+  + occurrences, lean open), single-threaded builder.
 - Timing: 3 rounds × 200 iterations, median + relMAD gate 0.10.
 - Host: Xeon E5-2697 v2, 3 GB RAM total (memory-constrained;
   page-cache pressure affects both engines and is part of the
-  measured environment, not hidden).
+  measured environment, not hidden). AND-query medians varied
+  1.7-6.2 ms across runs on this host; treat that row as a range.
 
 ## Headline numbers
 
 | | pidx | Tantivy |
 | --- | --- | --- |
-| Build (single thread) | 6.8 s | 7.8 s |
+| Build (single thread) | 7.1 s | 8.8 s |
 | Index size | 27,332,460 B | 22,119,319 B |
 | Terms | 1249 | ~1249 |
 
@@ -35,34 +36,32 @@ This page never recomputes candidate metrics; it restates the receipt.
 
 | Query | pidx | Tantivy | Speedup (T/p) | Recall@10 vs Tantivy |
 | --- | --- | --- | --- | --- |
-| `term_99` | 933 | 461 | 0.49 | 1.0 |
-| `term100` | 213 | 75 | 0.35 | 0.9 |
-| `term_3` | 829 | 625 | 0.75 | 1.0 |
-| `term_999` | 905 | 464 | 0.51 | 1.0 |
-| `term100 term_99` | 1907 | 437 | 0.23 | 1.0 |
+| `term_99` | 1475 | 502 | 0.34 | 1.0 |
+| `term100` | 259 | 77 | 0.3 | 0.9 |
+| `term_3` | 812 | 615 | 0.76 | 1.0 |
+| `term_999` | 879 | 473 | 0.54 | 1.0 |
+| `term100 term_99` | 1748 | 436 | 0.25 | 1.0 |
 
 ## Reading the result honestly
 
-- **Encoding (v0.5.0)**: format v4 packs every stream with
-  per-block frame-of-reference bitpacking, chosen from a measured
-  entropy ledger (`bench/compare/entropy_ledger.py`: varint
-  52.9 MB → FOR 24.8 MB → entropy floor ≈17.9 MB on this corpus).
-  Index size fell 57 MB → 27 MB, near
-  Tantivy's 22.1 MB; the remaining gap is FOR-vs-entropy headroom
-  plus our stored payloads.
-- **Build**: pidx builds faster single-threaded (arena allocation
-  landed in v0.4.0).
-- **Single-term**: within ~3× (213µs vs 75µs class); header-only
-  block skipping works.
-- **Multi-term**: Tantivy leads ~2× on view queries and ~4× on
-  the pathological AND containing a ubiquitous token, where
-  block bounds cannot prune and its block-max WAND advances
-  cheapest. Our precise range-UB skip + seek advancement +
-  suffix-max termination closed most of the original 8–30× gap;
-  impact-ordered blocks (roadmap F5) are the remaining lever
-  and are not claimed here.
-- **Recall@10 vs Tantivy 0.9–1.0**: near-tie ordering differences
-  only; dst brute-force oracles remain the correctness authority.
+- **Encoding**: format v4/v5(final) uses per-block FOR bitpacking
+  chosen from a measured entropy ledger
+  (`bench/compare/entropy_ledger.py`: varint 52.9 MB → FOR
+  24.8 MB → entropy floor ≈17.9 MB on this corpus). A 64-value
+  chunked-FOR variant was measured and *rejected* on this corpus
+  (28.2 MB vs 27.3 MB — header overhead beat width adaptation);
+  single-stream FOR stands. Remaining size gap to Tantivy is
+  FOR-vs-entropy headroom plus stored payloads.
+- **Build**: pidx builds faster single-threaded (arena builder).
+- **Open**: lean open (no CRC scan, lazy term directory) —
+  median open is tens of µs vs ~19-29 ms CRC-bound before.
+- **Queries**: Tantivy leads ~1.3-4x. Single-term is closest
+  (~3x); multi-term gaps come from its block-max WAND candidate
+  generation vs our range-UB + seek advancement; the
+  ubiquitous-token AND remains the worst case (~4x). Closing
+  it needs impact-ordered blocks (roadmap) — not claimed here.
+- **Recall@10 vs Tantivy 0.9–1.0**: near-tie ordering only;
+  dst brute-force oracles remain the correctness authority.
 
 Reproduce: `make compare` (regenerates corpus if absent, builds
 both benches, rewrites the receipt).

@@ -1,4 +1,4 @@
-# pidx wire format v4 (reader also accepts v1/v2/v3)
+# pidx wire format (final, single version)
 
 One immutable file per snapshot. All integers little-endian. Sections
 are 8-byte aligned; a directory after the last section lists them;
@@ -36,7 +36,7 @@ the block. The reader builds a block directory at open (offsets +
 first-term slices) and binary-searches it; lookup decodes at most one
 32-term block.
 
-POST blocks (≤128 postings), v4 header 28 B = `u32 max_tf,
+POST blocks (≤128 postings), header 28 B = `u32 max_tf,
 f32 block_max_norm, u32 n, u32 entry_len, u32 occ_len,
 u32 first_docid, u32 last_docid`. Payload = entries section
 followed by a separate occurrences section; both are
@@ -45,11 +45,11 @@ header then LSB-first packed (v−min) values): entries pack
 docid gaps (first docid lives in the block header), tf, and
 n_occ; occurrences pack seq deltas and line deltas. Splitting
 entries from occurrences lets scoring paths decode docid/tf
-without touching occurrence bytes. v3 files use the same split
-with varint encoding; v2 interleaves (24 B header); v1 stores
-line deltas only (20 B header) — readers branch on version.
-Stored occurrences are capped at 16 per posting (tf remains
-exact; phrase counts saturate at the cap).
+without touching occurrence bytes. There is exactly one wire
+version (final-state, fidx discipline): files written by older
+releases are rejected and must be rebuilt. Stored occurrences
+are capped at 16 per posting (tf remains exact; phrase counts
+saturate at the cap).
 `block_max_norm` is the maximum BM25 tf-normalization
 `tf·(k1+1)/(tf + k1·(1−b + b·dl/avg))` over the block, computed at
 build time with true document lengths. Query upper bound for any doc
@@ -66,6 +66,11 @@ time. Merge unions segment bitmaps plus an optional external
 tombstone file (`pidx_merge2`) and *compacts*: deleted postings are
 dropped from the output and no DELE section is written. Docids are
 never renumbered — deleted docs keep their DOCS entries.
+
+Open is lean by default: no CRC scan and no term-directory walk at
+open (the directory builds lazily on first lookup, suffix maxima
+lazily per term). Pass `PIDX_OPEN_VERIFY_CRC` to verify on open;
+CLI `verify` does exactly that.
 
 Incremental collections (CLI): a directory holds one merged
 snapshot + optional tombstone file. `delete` is an O(1) bitmap
