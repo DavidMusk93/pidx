@@ -2065,36 +2065,6 @@ static uint32_t cursor_cur_doc(const pidx_reader *r, cursor_t *c) {
 }
 
 
-/* Block-max upper bound contribution of cursor c for a hypothetical
- * match at docid `cand` with the given document length. */
-static double cursor_ub(const pidx_reader *r, const cursor_t *c,
-                        uint32_t cand, uint32_t cand_len, double avg_len) {
-    if (!c->active)
-        return 0.0;
-    (void)cand_len;
-    (void)avg_len;
-    if (cand <= c->last_doc) {
-        return c->idf * (double)c->block_max_norm;
-    }
-    /* candidate is past this block: use the next block's bound */
-    uint64_t next_off = c->block_off + PX_POST_HDR + c->payload_len;
-    if (next_off + PX_POST_HDR > c->post_end)
-        return 0.0;
-    uint32_t bits = px_get_u32le(r->base + next_off + 4);
-    float next_norm;
-    memcpy(&next_norm, &bits, 4);
-    return c->idf * (double)next_norm;
-}
-
-static int hits_push_min(pidx_scratch *s, uint32_t k, pidx_hit hit) {
-    /* s->hits is a small unsorted top-k array managed by caller logic in
-     * pidx_search; this helper only appends when below capacity. */
-    (void)k;
-    (void)hit;
-    (void)s;
-    return 0;
-}
-
 static int hit_worse(const pidx_hit *a, const pidx_hit *b) {
     /* true if a ranks below b (lower score, or equal score & higher id) */
     if (a->score != b->score)
@@ -2242,8 +2212,6 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
     uint64_t last_suffix_sig = UINT64_MAX;
     uint32_t last_suffix_hits = UINT32_MAX;
     uint32_t last_cand_len_doc = UINT32_MAX;
-    uint64_t last_pivot_blk = UINT64_MAX;
-    uint32_t last_pivot_hits = UINT32_MAX;
     uint32_t last_cand_len = 0;
 
     /* Single-term fast path: header-only block skipping. The block
@@ -2314,7 +2282,6 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
         uint32_t cand = UINT32_MAX;
         int any_active = 0;
         int any_inactive = 0;
-        uint32_t victim_lb = UINT32_MAX;
         for (uint32_t ci = 0; ci < s->n_cursors; ci++) {
             cursor_t *c = &s->cursors[ci];
             if (!c->active) {
@@ -2324,10 +2291,8 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
             any_active = 1;
             uint32_t d = (c->decoded && c->pos < c->n) ? c->docs[c->pos]
                                                        : c->first_doc;
-            if (d < cand) {
+            if (d < cand)
                 cand = d;
-                victim_lb = ci;
-            }
         }
         if (!any_active || cand == UINT32_MAX || any_inactive)
             break; /* AND impossible once any term exhausts */
@@ -2404,136 +2369,15 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
                 break;
         }
 
-        /* WAND pivot (classic form): order cursors by current doc;
-         * per-term bound = suffix-max score from its current block
-         * onward (valid for every remaining doc of that term, unlike
-         * range bounds which grow with the evaluated doc — the
-         * prefix argument needs doc-independent bounds). First
-         * prefix whose bound sum exceeds theta pivots at its term's
-         * doc P: every doc < P is absent from pivot-and-later terms
-         * (their current docs are >= P), so its score is at most the
-         * pre-pivot prefix sum (<= theta) — seek pre-pivot cursors
-         * straight to P. If no prefix exceeds theta, stop. */
-        /* Pivot bookkeeping is expensive (order by lower bound + suffix
-         * bound walk). It only needs to re-run when a cursor crossed a
-         * block boundary or the top-k changed — otherwise the cursor
-         * order and all bounds are identical to the previous candidate.
-         * Skipping it only loses pruning, never correctness. */
-        if (n_hits >= k && victim_lb != UINT32_MAX &&
-            (s->blk_total != last_pivot_blk || n_hits != last_pivot_hits)) {
-            last_pivot_blk = s->blk_total;
-            last_pivot_hits = n_hits;
-            uint32_t ord[PX_MAX_QUERY_TERMS];
-            uint32_t lbs[PX_MAX_QUERY_TERMS];
-            uint32_t nord = 0;
-            for (uint32_t ci = 0; ci < s->n_cursors; ci++) {
-                cursor_t *c = &s->cursors[ci];
-                if (!c->active)
-                    continue;
-                ord[nord] = ci;
-                lbs[nord] = (c->decoded && c->pos < c->n) ? c->docs[c->pos]
-                                                           : c->first_doc;
-                nord++;
-            }
-            for (uint32_t a = 1; a < nord; a++) {
-                uint32_t key_o = ord[a], key_l = lbs[a];
-                uint32_t b = a;
-                while (b > 0 && lbs[b - 1] > key_l) {
-                    ord[b] = ord[b - 1];
-                    lbs[b] = lbs[b - 1];
-                    b--;
-                }
-                ord[b] = key_o;
-                lbs[b] = key_l;
-            }
-            int pivot = -1;
-            double prefix_ub = 0.0;
-            int bounds_ok = 1;
-            for (uint32_t j = 0; j < nord; j++) {
-                cursor_t *c = &s->cursors[ord[j]];
-                if (!c->suf_cache) {
-                    term_meta_t m;
-                    m.df = 0;
-                    m.post_off = c->meta_post_off;
-                    m.post_len = c->meta_post_len;
-                    m.ordinal = c->ordinal;
-                    c->suf_cache = reader_term_suffix(r, c->ordinal, &m,
-                                                      &c->suf_nb, &s->metrics);
-                    if (!c->suf_cache) {
-                        bounds_ok = 0;
-                        break;
-                    }
-                }
-                if (c->blk_idx >= c->suf_nb) {
-                    bounds_ok = 0;
-                    break;
-                }
-                prefix_ub += c->idf * (double)c->suf_cache[c->blk_idx];
-                if (prefix_ub > theta) {
-                    pivot = (int)j;
-                    break;
-                }
-            }
-            if (bounds_ok && pivot < 0)
-                break; /* no remaining doc can beat theta */
-            if (bounds_ok && pivot > 0) {
-                uint32_t pdoc = lbs[pivot];
-                int advanced = 0;
-                for (int j = 0; j < pivot; j++) {
-                    cursor_t *c = &s->cursors[ord[j]];
-                    uint32_t before_off = c->block_off;
-                    cursor_seek_to(r, c, pdoc);
-                    if (c->block_off != before_off)
-                        advanced = 1;
-                }
-                if (advanced)
-                    continue;
-                /* no block movement: fall through to exact scoring */
-            }
-        }
-
-        /* block-max pruning: if the upper bound cannot beat theta,
-         * skip the whole current block of the weakest covering cursor */
-        int pruned = 0;
-        if (n_hits >= k) {
-            double ub = 0.0;
-            double contribs[PX_MAX_QUERY_TERMS];
-            for (uint32_t ci = 0; ci < s->n_cursors; ci++) {
-                contribs[ci] = cursor_ub(r, &s->cursors[ci], cand, cand_len,
-                                         avg_len);
-                ub += contribs[ci];
-            }
-            if (ub <= theta) {
-                uint32_t victim = UINT32_MAX;
-                double worst = 0.0;
-                for (uint32_t ci = 0; ci < s->n_cursors; ci++) {
-                    cursor_t *c = &s->cursors[ci];
-                    if (!c->active)
-                        continue;
-                    if (cursor_cur_doc(r, c) == cand &&
-                        (victim == UINT32_MAX || contribs[ci] < worst)) {
-                        victim = ci;
-                        worst = contribs[ci];
-                    }
-                }
-                if (victim != UINT32_MAX) {
-                    s->metrics.blocks_skipped++;
-                    cursor_advance_block(r, &s->cursors[victim]);
-                    pruned = 1;
-                }
-            }
-        }
-        if (pruned)
-            continue;
+        /* (WAND pivot removed: measured as a net cost, and the digest
+         * gate proved its early termination could drop real top-k
+         * candidates. Plain docid-merge AND is both sound and faster.) */
 
         /* Fused scoring+advance pass: seek each cursor to cand,
          * score and advance the matching ones in the same pass.
          * Unmatched cursors stay put (their doc is > cand); matched
          * ones move past cand, guaranteeing progress. */
         double score = 0.0;
-        /* cand_k carries a division, so it is computed lazily: only the
-         * candidates that satisfy the AND ever use it. The line profile
-         * showed it at 12% of query time for exactly this reason. */
         double cand_k = 0.0;
         int cand_k_ready = 0;
         int all = 1;
@@ -2622,7 +2466,7 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
      * moves elements greater-than key rightwards, yielding best-first. */
     memcpy(out, s->hits, n_hits * sizeof *out);
     *n_out = n_hits;
-    (void)hits_push_min;
+
     return PIDX_OK;
 }
 
