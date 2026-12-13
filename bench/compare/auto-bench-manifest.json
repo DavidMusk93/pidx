@@ -62,7 +62,7 @@
   "candidates": [
     {
       "id": "baseline-v070",
-      "name": "pidx v0.7.0 baseline (40e55bf)",
+      "name": "pidx v0.7.0 baseline (40e55bf, emit-mode bench)",
       "kind": "native_binary",
       "revision": "40e55bfeea52c164da51c9d0d167083b8d355f42",
       "runtime": "gcc 12.2.0 -O3",
@@ -78,17 +78,17 @@
       "cwd": "<workdir>"
     },
     {
-      "id": "candidate-perf",
-      "name": "pidx perf iteration (noccs-skip, clz, gated checks, single-pass pack)",
+      "id": "candidate-r2",
+      "name": "pidx perf round 2 (hash grouping, pack reserve)",
       "kind": "native_binary",
-      "revision": "f6e57a01d37bfaef1f88a1653add61d9d20b934f",
+      "revision": "da59a15b785f7ec5a48adc5480a85ea0ddbeafaa",
       "runtime": "gcc 12.2.0 -O3",
-      "executable_sha256": "c070982f0ce915f81176d7d77af1e0bac506c24ce4d1559d7b1d1d0ad8d904fa",
+      "executable_sha256": "ed5a8789d200ff608675a7a6516c0f4c52786e36361dc3280cd71f1aac0da9d2",
       "runtime_artifacts": [],
       "argv": [
         "<workdir>/build/pidx-compare",
         "<workdir>/bench/compare/corpus",
-        "<workdir>/bench/compare/auto-bench-candidate.json",
+        "<workdir>/bench/compare/auto-bench-candidate2.json",
         "--auto-bench"
       ],
       "env": {},

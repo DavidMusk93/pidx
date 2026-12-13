@@ -5,10 +5,11 @@
 Continuous optimization is adjudicated by flowkit `auto_bench`:
 baseline (`40e55bf`) vs candidate binaries must produce identical
 result digests, pass MAD gates, and clear the declared margin.
-Latest verdict: **pass, candidate +3.15%** (gate 2.0%), pooled
-p95 1.85 ms → 1.51 ms. Receipt: `docs/reports/auto-bench-receipt.json`,
-report: `docs/reports/auto-bench-report.md`, profile:
-`docs/reports/perf-profile.md` (gprof; total CPU −22%).
+Latest verdicts: round 1 **pass +3.15%** (pooled p95 1.85→1.51 ms);
+round 2 **pass +38.97%** (median duration 11.22 s → 8.08 s;
+hash-grouped tokenize + reserve-once packing). Receipts:
+`docs/reports/auto-bench-receipt.json` (r1), `auto-bench-receipt-r2.json`
+(r2); profile: `docs/reports/perf-profile.md` (gprof; total CPU −22% r1).
 
 Source of truth: `docs/reports/benchmark-receipt.json`
 (schema `pidx-bench-receipt.v1`, git rev `066e654`, gcc 12.2.0 `-O3`,

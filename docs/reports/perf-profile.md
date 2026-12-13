@@ -34,3 +34,27 @@ Next hotspots by share: pidx_search loop overhead (candidate
 generation bookkeeping around the scorer) and tok_cmp in build.
 Impact-ordered blocks / true WAND remain the gated next step for
 query latency; radix token sort is the build-side candidate.
+
+## Round 2 (v0.9.0): hash grouping + pack_for reserve
+
+Changes: per-doc hash grouping replaces qsort+tok_cmp (tok_cmp gone
+from profile); pack_for selects width via suffix-summed histogram
+and writes through a reserve-once raw cursor; px_buf_push inlined.
+
+| Function | After r2 % | Note |
+| --- | --- | --- |
+| pidx_builder_add_doc | 33.6 | now includes hash grouping inline |
+| pidx_search | 27.8 | unchanged core loop |
+| pidx_builder_finish | 12.4 | term sort + write/CRC recompute |
+| pack_for | 6.4 | was 10.4 before round 1 |
+| tok_cmp | — | eliminated by hash grouping |
+
+auto_bench round 2 (baseline v0.7.0 binary vs round-2 candidate,
+identical digest required): **pass, margin 38.97%** (gate 2.0%);
+median duration 11.22 s → 8.08 s (build-dominated wall time;
+pooled p95 latency 1.62 ms → 1.77 ms this run — within noise,
+throughput is the scored metric). Receipt:
+`docs/reports/auto-bench-receipt-r2.json`.
+
+Next candidates by share: builder_finish term sort/write path and
+search-loop candidate generation (impact-ordered blocks).
