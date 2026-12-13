@@ -2242,6 +2242,8 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
     uint64_t last_suffix_sig = UINT64_MAX;
     uint32_t last_suffix_hits = UINT32_MAX;
     uint32_t last_cand_len_doc = UINT32_MAX;
+    uint64_t last_pivot_blk = UINT64_MAX;
+    uint32_t last_pivot_hits = UINT32_MAX;
     uint32_t last_cand_len = 0;
 
     /* Single-term fast path: header-only block skipping. The block
@@ -2412,7 +2414,15 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
          * (their current docs are >= P), so its score is at most the
          * pre-pivot prefix sum (<= theta) — seek pre-pivot cursors
          * straight to P. If no prefix exceeds theta, stop. */
-        if (n_hits >= k && victim_lb != UINT32_MAX) {
+        /* Pivot bookkeeping is expensive (order by lower bound + suffix
+         * bound walk). It only needs to re-run when a cursor crossed a
+         * block boundary or the top-k changed — otherwise the cursor
+         * order and all bounds are identical to the previous candidate.
+         * Skipping it only loses pruning, never correctness. */
+        if (n_hits >= k && victim_lb != UINT32_MAX &&
+            (s->blk_total != last_pivot_blk || n_hits != last_pivot_hits)) {
+            last_pivot_blk = s->blk_total;
+            last_pivot_hits = n_hits;
             uint32_t ord[PX_MAX_QUERY_TERMS];
             uint32_t lbs[PX_MAX_QUERY_TERMS];
             uint32_t nord = 0;
@@ -2521,7 +2531,11 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
          * Unmatched cursors stay put (their doc is > cand); matched
          * ones move past cand, guaranteeing progress. */
         double score = 0.0;
-        double cand_k = bm25_k(cand_len, avg_len);
+        /* cand_k carries a division, so it is computed lazily: only the
+         * candidates that satisfy the AND ever use it. The line profile
+         * showed it at 12% of query time for exactly this reason. */
+        double cand_k = 0.0;
+        int cand_k_ready = 0;
         int all = 1;
         for (uint32_t ci = 0; ci < s->n_cursors; ci++) {
             cursor_t *c = &s->cursors[ci];
@@ -2548,6 +2562,10 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
                 c->docs[c->pos] != cand) {
                 all = 0;
                 continue;
+            }
+            if (!cand_k_ready) {
+                cand_k = bm25_k(cand_len, avg_len);
+                cand_k_ready = 1;
             }
             score += bm25_with_k(c->idf, c->tfs[c->pos], cand_k);
             cursor_advance_posting(r, c);
