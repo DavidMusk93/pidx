@@ -61,12 +61,12 @@
   },
   "candidates": [
     {
-      "id": "baseline-v110",
-      "name": "pidx v0.11.0 baseline (181fd47)",
+      "id": "baseline-v120",
+      "name": "pidx v0.12.0 baseline (a9d3563)",
       "kind": "native_binary",
-      "revision": "181fd47ed98d5b443f63db2babf60f478a8b469e",
+      "revision": "a9d3563a3ab7c700d29acb4f7188fcc6af36233f",
       "runtime": "gcc 12.2.0 -O3",
-      "executable_sha256": "2442748f52e21d66f6632459035db85bed74abeee53021c9f724519e6c3d4969",
+      "executable_sha256": "3d9d95579fd060ac1f7693ad4483fae735b79457d0f89d85e3b1b643d64fc31e",
       "runtime_artifacts": [],
       "argv": [
         "<workdir>/build/pidx-compare",
@@ -78,12 +78,12 @@
       "cwd": "<workdir>"
     },
     {
-      "id": "candidate-r7",
-      "name": "pidx perf round 7 (lazy doc-length array)",
+      "id": "candidate-r8",
+      "name": "pidx perf round 8 (atomic lazy fast paths, seek bypass)",
       "kind": "native_binary",
-      "revision": "a9b3e3c8f3a6ec299a64b024965dbd190d3d8c45",
+      "revision": "accbb60aaf072f56ccefbc0fc7ffe37cde3bb3a9",
       "runtime": "gcc 12.2.0 -O3",
-      "executable_sha256": "788a0e84ebca96d3e90acab7321a33ca47b46084b8d4f5d607cafd7752d3b735",
+      "executable_sha256": "37f0ef873e0b4149cea5a4ed9f551ec71b49eda804a9ec2f87e33154fda9ffab",
       "runtime_artifacts": [],
       "argv": [
         "<workdir>/build/pidx-compare",

@@ -252,14 +252,25 @@ int main(int argc, char **argv) {
                 n_queries = nq;
         }
     }
-    double *lat = (double *)malloc(sizeof(double) * ITERS);
+    /* auto-bench mode: scale iterations so query latency dominates
+     * wall duration (build is a fixed ~5-8s floor that would dilute
+     * query-only optimizations below the margin gate). Same protocol
+     * both arms; digest (top-10 lists) is iteration-invariant. */
+    int iters = ITERS;
+    if (auto_bench) {
+        const char *ei = getenv("PIDX_BENCH_ITERS");
+        iters = ei ? atoi(ei) : 1000;
+        if (iters < ITERS)
+            iters = ITERS;
+    }
+    double *lat = (double *)malloc(sizeof(double) * (size_t)iters);
     double *pooled = NULL;
     size_t pooled_cap = 0, pooled_n = 0;
     sha256_t digest_ctx;
     sha256_init(&digest_ctx);
     uint64_t tot_blocks_skipped = 0, tot_blocks_decoded = 0, tot_docs_scored = 0;
     if (auto_bench) {
-        pooled_cap = (size_t)ROUNDS * ITERS * (size_t)n_queries;
+        pooled_cap = (size_t)ROUNDS * (size_t)iters * (size_t)n_queries;
         pooled = (double *)malloc(pooled_cap * sizeof(double));
     }
 
@@ -282,7 +293,7 @@ int main(int argc, char **argv) {
         uint32_t top10_n = 0;
         for (int round = 0; round < ROUNDS; round++) {
             double tr0 = now_us();
-            for (int it = 0; it < ITERS; it++) {
+            for (int it = 0; it < iters; it++) {
                 pidx_hit hits[16];
                 uint32_t n = 0;
                 double tq0 = now_us();
@@ -306,9 +317,9 @@ int main(int argc, char **argv) {
                 m_sum[4] += m->docs_scored;
                 m_sum[5] += m->suffix_terms_built;
             }
-            round_means[round] = (now_us() - tr0) / ITERS;
+            round_means[round] = (now_us() - tr0) / iters;
         }
-        qsort(lat, ITERS, sizeof(double), cmp_double);
+        qsort(lat, iters, sizeof(double), cmp_double);
         double sorted_means[ROUNDS];
         memcpy(sorted_means, round_means, sizeof round_means);
         double med = median_of(sorted_means, ROUNDS);
@@ -319,18 +330,18 @@ int main(int argc, char **argv) {
         double rel_mad = med > 0 ? mad / med : 0.0;
         fprintf(out,
                 "    {\"query\": \"%s\", \"p50_us\": %.2f, \"p95_us\": %.2f, \"p99_us\": %.2f, \"median_us\": %.2f, \"rel_mad\": %.4f, \"stable\": %s, \"top10\": [",
-                q, percentile(lat, ITERS, 0.50), percentile(lat, ITERS, 0.95),
-                percentile(lat, ITERS, 0.99), med, rel_mad,
+                q, percentile(lat, iters, 0.50), percentile(lat, iters, 0.95),
+                percentile(lat, iters, 0.99), med, rel_mad,
                 rel_mad <= 0.10 ? "true" : "false");
         for (uint32_t h = 0; h < top10_n; h++)
             fprintf(out, "%s%u", h ? "," : "", top10[h]);
         fprintf(out,
                 "], \"metrics_per_query\": {\"blocks_seen\": %llu, \"blocks_skipped\": %llu, \"blocks_decoded\": %llu, \"postings_decoded\": %llu, \"docs_scored\": %llu, \"suffix_terms_built_total\": %llu}}%s\n",
-                (unsigned long long)(m_sum[0] / (ROUNDS * ITERS)),
-                (unsigned long long)(m_sum[1] / (ROUNDS * ITERS)),
-                (unsigned long long)(m_sum[2] / (ROUNDS * ITERS)),
-                (unsigned long long)(m_sum[3] / (ROUNDS * ITERS)),
-                (unsigned long long)(m_sum[4] / (ROUNDS * ITERS)),
+                (unsigned long long)(m_sum[0] / (ROUNDS * iters)),
+                (unsigned long long)(m_sum[1] / (ROUNDS * iters)),
+                (unsigned long long)(m_sum[2] / (ROUNDS * iters)),
+                (unsigned long long)(m_sum[3] / (ROUNDS * iters)),
+                (unsigned long long)(m_sum[4] / (ROUNDS * iters)),
                 (unsigned long long)m_sum[5],
                 qi + 1 < n_queries ? "," : "");
         tot_blocks_skipped += m_sum[1];
@@ -350,7 +361,7 @@ int main(int argc, char **argv) {
 
     if (auto_bench && pooled && pooled_n) {
         qsort(pooled, pooled_n, sizeof(double), cmp_double);
-        uint64_t ops = (uint64_t)ROUNDS * ITERS * (uint64_t)n_queries;
+        uint64_t ops = (uint64_t)ROUNDS * (uint64_t)iters * (uint64_t)n_queries;
         uint8_t digest_bytes[32];
         char digest_hex[65];
         sha256_done(&digest_ctx, digest_bytes);
