@@ -78,12 +78,12 @@
       "cwd": "<workdir>"
     },
     {
-      "id": "candidate-r3",
-      "name": "pidx perf round 3 (lower-once views, gated checks)",
+      "id": "candidate-r4",
+      "name": "pidx perf round 4 (search-loop direct access, TERM batching, tok table)",
       "kind": "native_binary",
-      "revision": "2a585cb2f0c257dcafcbc3f17b83a5160029da68",
+      "revision": "9113888e1f64ac9d99bc514c821d432de432895c",
       "runtime": "gcc 12.2.0 -O3",
-      "executable_sha256": "db53e94813d1d266a90d8e51dde54e47ffb02473f7ac0b4b201a505a953ba234",
+      "executable_sha256": "a18cb8109513716801ab59a5447a21bafc924116848084f1c7abf0dffaf7a98c",
       "runtime_artifacts": [],
       "argv": [
         "<workdir>/build/pidx-compare",

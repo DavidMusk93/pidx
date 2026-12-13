@@ -58,3 +58,17 @@ throughput is the scored metric). Receipt:
 
 Next candidates by share: builder_finish term sort/write path and
 search-loop candidate generation (impact-ordered blocks).
+
+## Round 3 (inconclusive) and round 4 (pass)
+
+Round 3 (lower-once views, gated bound checks, inline delete test):
+auto_bench margin 1.18% < required 2.0% gate -> **inconclusive**, not
+shipped as a claimed win; the changes were kept as the base for round 4
+(no ranking change: digests matched in both rounds).
+
+Round 4 (search-loop direct array access after seek, theta recompute
+only on insert, TERM-section write batching, token-class table):
+**pass, margin 7.50%** vs the v0.9.0 baseline; median duration
+7.18 s -> 6.67 s, pooled p95 1.51 ms -> 1.47 ms. Receipt:
+`docs/reports/auto-bench-receipt-r4.json`. The gate rejecting round 3
+and accepting round 4 is the loop working as intended.
