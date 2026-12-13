@@ -2,15 +2,13 @@
 
 ## Verdict
 
-No decision is justified by this run.
-
-- at least two eligible candidates are required; observed 1
+`candidate-r6` wins with score 100.000, ahead of `baseline-v090` by 17.683%.
 
 ## Evidence identity
 
 | Field | Value |
 | --- | --- |
-| Manifest SHA-256 | `e84b265549c8a1ae4af56b893ca144d5c1789914495283d3dc4c715b19cb133d` |
+| Manifest SHA-256 | `a5e5080c18f89ff75577af3965b3b09dc4a530cd47f4136f0bfe50207509d9eb` |
 | Scoring model | `resource-value-v1` |
 | Measurement | `linux-procfs-process-group-sampled-wait4-io-v1` |
 | Host | `benchmark-host` |
@@ -33,8 +31,8 @@ The score is `100 * performance_index^1.000 * efficiency_index^0.000`. Performan
 
 | Candidate | Eligible | Score | Throughput/s | CPU cores | Peak RSS MiB | RSS GiB-s | I/O MiB | Wire MiB | p99 ms | Cost |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `baseline-v090` | true | 100.000000 | 430.438360 | 0.983570 | 544.597656 | 2.031614 | 25.074219 | - | 1.670400 | 0.000000 |
-| `candidate-r6` | false | - | - | - | - | - | - | - | - | - |
+| `baseline-v090` | true | 84.973855 | 389.733614 | 0.969138 | 544.625000 | 2.276687 | 25.074219 | - | 1.807300 | 0.000000 |
+| `candidate-r6` | true | 100.000000 | 458.651209 | 0.973869 | 547.339844 | 1.936016 | 25.074219 | - | 1.421700 | 0.000000 |
 
 ## Findings
 
@@ -49,12 +47,12 @@ The score is `100 * performance_index^1.000 * efficiency_index^0.000`. Performan
 
 ### pidx perf round 6 (WAND pivot advancement)
 
-- Revision: `f56e734cb486a4b5b2e5e106457e88601175c8ef`
+- Revision: `75aa463327a00ceed43847bb525f15ebd696bc16`
 - Runtime: `gcc 12.2.0 -O3`
-- Executable: `<workdir>/build/pidx-compare` (`765eb51bca3e8ba78aadc5200459a0adec8a1b6793c7c9ca3b33e59e72618716`)
+- Executable: `<workdir>/build/pidx-compare` (`be9ae0336c72b2c197eef7644f1adde0fdd9a8ecfbfa9482ea171a0d325f9b3d`)
 - Runtime artifacts: 0 digest-verified files
 - Resource alerts: none
-- Disqualifications: result digest does not match the correctness oracle
+- Disqualifications: none
 
 ## Measurement limits
 

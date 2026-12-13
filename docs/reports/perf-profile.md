@@ -72,3 +72,16 @@ only on insert, TERM-section write batching, token-class table):
 7.18 s -> 6.67 s, pooled p95 1.51 ms -> 1.47 ms. Receipt:
 `docs/reports/auto-bench-receipt-r4.json`. The gate rejecting round 3
 and accepting round 4 is the loop working as intended.
+
+## Rounds 5-6
+
+Round 5 (fused score+advance loop with in-pass advance, incremental
+blk_total gating, block prefetch): pass +3.80% vs v0.9.0 baseline
+(receipt-r5). Round 6 first attempt (WAND pivot with range bounds)
+was **disqualified by the digest gate** — range bounds grow with the
+evaluated doc, which breaks the WAND prefix argument; dst seeds
+missed it, the 20k-doc comparison corpus caught it. Fixed form uses
+doc-independent suffix-max bounds (classic block-max WAND):
+**pass +17.68%** vs v0.9.0 (duration 7.70 s -> 6.54 s, pooled p95
+1.51 ms -> 1.31 ms, identical digest). Receipts r5/r6 alongside.
+The digest gate earning its keep is the point of the loop.

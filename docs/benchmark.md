@@ -9,7 +9,9 @@ Latest verdicts: round 1 **pass +3.15%** (pooled p95 1.85→1.51 ms);
 round 2 **pass +38.97%** (median duration 11.22 s → 8.08 s;
 hash-grouped tokenize + reserve-once packing); round 3
 **inconclusive** (margin 1.18% < 2.0% gate — correctly not claimed);
-round 4 **pass +7.50%** vs v0.9.0 (7.18 s → 6.67 s). Receipts:
+round 4 **pass +7.50%** vs v0.9.0 (7.18 s → 6.67 s); round 5
+**pass +3.80%** (fused loop); round 6 **pass +17.68%** (sound
+WAND pivot after a digest-caught unsound first attempt). Receipts:
 `docs/reports/auto-bench-receipt.json` (r1), `auto-bench-receipt-r2.json`
 (r2); profile: `docs/reports/perf-profile.md` (gprof; total CPU −22% r1).
 
