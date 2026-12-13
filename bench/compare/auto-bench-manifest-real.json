@@ -78,12 +78,12 @@
       "cwd": "<workdir>"
     },
     {
-      "id": "candidate-r17",
-      "name": "pidx round 17 (compact TERM entries)",
+      "id": "candidate-r18",
+      "name": "pidx round 18 (fixed-width compact TERM)",
       "kind": "native_binary",
-      "revision": "278892c2a3ff3f4bdfc1a0211270ffaf83af4b27",
+      "revision": "4c1593baebd367317c9701e7088e40042d640150",
       "runtime": "gcc 12.2.0 -O3",
-      "executable_sha256": "650c72a39fe2194704e2683a1f657be15237194a280e9d9372afa0be4a4466e8",
+      "executable_sha256": "6347379761438a6bd07d7ca9866091ec8f8332d0f4275c483c6832d4fce95bb4",
       "runtime_artifacts": [],
       "argv": [
         "<workdir>/build/pidx-compare",

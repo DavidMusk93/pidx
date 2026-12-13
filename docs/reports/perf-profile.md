@@ -214,3 +214,27 @@ synthetic 13.13 s vs 13.02 s — inside noise). The win this round
 is **storage**: real-corpus index 8.05 MB -> **5.49 MB (-32%)**
 versus v0.16.0, with query latency unchanged and digests identical.
 Shipped as a storage win only; no throughput claim is made.
+
+## Round 17-18 (TERM entry compaction): rejected by measurement
+
+Two variants were built and both lost the adjudication:
+
+| Variant | TERM bytes | Real index | Real p50 | Verdict |
+| --- | --- | --- | --- | --- |
+| v0.18.0 baseline | 1.21 MB | 5.49 MB | 0.0197 ms | shipped |
+| A: varint len + derived post_off, occ_base dropped for inline | 0.74 MB | 5.01 MB (-8.6%) | 1.080 s vs 1.028 s | **rejected** |
+| B: fixed-width 12 B inline / 16 B block, absolute offsets | 0.95 MB | 5.33 MB (-3.0%) | 0.0240 ms (**+20%**) | **rejected** |
+
+Variant A's varint parsing and offset accumulation sit on the
+per-term lookup hot path. Variant B removed the varint but the
+variable entry stride (12 vs 16 bytes) costs about the same; a
+5-run repeat put its p50 clearly outside the baseline's spread
+(0.0236-0.0275 vs 0.0189-0.0208), so this is signal, not noise.
+
+Both were reverted; v0.18.0 remains the shipped build. The lesson
+recorded here: **TERM bytes are cheap to save and expensive to
+spend lookup speed on** — the entry format is read once per query
+term, so any per-entry branch or varint lands directly on latency.
+A future attempt should keep a fixed stride and shrink only the
+block-mode fields (2650 of 44509 terms), or move offsets into a
+separate flat array read sequentially.
