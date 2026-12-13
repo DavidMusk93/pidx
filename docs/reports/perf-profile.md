@@ -238,3 +238,31 @@ term, so any per-entry branch or varint lands directly on latency.
 A future attempt should keep a fixed stride and shrink only the
 block-mode fields (2650 of 44509 terms), or move offsets into a
 separate flat array read sequentially.
+
+## Round 19 (v0.19.0): query-first — seek hoisted out of the candidate loop
+
+Query-only gprof on the real corpus showed `cursor_seek_to` at
+**3.28 M calls for 4 800 searches (683 per query)**, nearly all of
+them no-ops for cursors already positioned ahead of the candidate.
+The fused scoring loop now compares the cursor's current docid
+inline and seeks only when strictly behind.
+
+| Corpus | before p50 | after p50 | auto_bench |
+| --- | --- | --- | --- |
+| real (923 files) | 0.0197 ms | **0.0170 ms (-14%)** | **pass +6.44%** (p95 0.0432 -> 0.0368) |
+| synthetic 20k | — | — | **pass +6.11%** (p95 1.233 -> 1.138 ms) |
+
+### Rejected in the same session: superblock skip tier (SBK)
+
+Added a 1024-posting superblock summary `[last_doc][payload_off]
+[max_norm]` (12 B) per term and jumped whole superblocks in seek.
+Measured **neutral on synthetic** (0.424-0.434 vs 0.423-0.431 ms)
+and **worse on real** (0.021 vs 0.017 ms) — the block headers are
+already contiguous enough that the extra indirection costs more
+than the skipped bytes save. Kept as commit `92a53da` for
+evidence, not shipped.
+
+Note on the user's page-oriented direction: with postings already
+in 64-posting blocks and 94% of terms inline, the remaining
+page-pressure is in *decoding*, not in header walking — the next
+lever is byte-level decode cost, not more tiers.
