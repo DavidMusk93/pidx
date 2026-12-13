@@ -70,23 +70,22 @@ static int pack_for(const uint32_t *vals, uint32_t n, px_buf_t *out) {
     }
     uint32_t range = mx - mn;
     uint8_t max_w = range ? (uint8_t)(32 - __builtin_clz(range)) : 0;
-    /* Width selection by bit-length histogram: cost(w) = header +
-     * packed bytes + 4 + exceptions*3 (estimated exception bytes:
-     * idx-delta varint ~1-2B + value varint ~1-2B). Exact exception
-     * bytes are computed once, at encode time, for the winner. */
+    /* Width selection by bit-length histogram with suffix sums:
+     * cost(w) = header + packed + exc-count field + exc*3 (avg
+     * exception bytes). O(33) total after the histogram pass. */
     uint8_t best_w = max_w;
     {
         uint32_t hist[33] = {0};
         for (uint32_t i = 0; i < n; i++) {
             uint32_t d = vals[i] - mn;
-            uint8_t bl = d ? (uint8_t)(32 - __builtin_clz(d)) : 0;
-            hist[bl]++;
+            hist[d ? (uint8_t)(32 - __builtin_clz(d)) : 0]++;
         }
+        uint32_t suffix[34] = {0};
+        for (int bl = 32; bl >= 0; bl--)
+            suffix[bl] = suffix[bl + 1] + hist[bl];
         uint64_t best_cost = UINT64_MAX;
         for (uint32_t w = 0; w <= max_w; w++) {
-            uint32_t exc_w = 0;
-            for (uint32_t bl = w + 1; bl <= 32; bl++)
-                exc_w += hist[bl];
+            uint32_t exc_w = suffix[w + 1];
             uint64_t cost = 5 + ((uint64_t)n * w + 7) / 8 + 4 +
                             (uint64_t)exc_w * 3;
             if (cost < best_cost) {
@@ -96,11 +95,21 @@ static int pack_for(const uint32_t *vals, uint32_t n, px_buf_t *out) {
         }
     }
     uint8_t width = best_w;
-    uint8_t hdr[5];
-    px_put_u32le(hdr, mn);
-    hdr[4] = width;
-    if (px_buf_push(out, hdr, sizeof hdr) != 0)
-        return -1;
+    /* Reserve worst-case bytes once (packed + header + exceptions
+     * at <=10B each), then write through a raw cursor. */
+    {
+        uint64_t worst = 5 + ((uint64_t)n * width + 7) / 8 + 4 +
+                         (uint64_t)n * 10 + 8;
+        if (worst > (uint64_t)(SIZE_MAX / 2))
+            return -1;
+        if (px_buf_reserve(out, out->len + (size_t)worst) != 0)
+            return -1;
+    }
+    uint8_t *wp = out->data + out->len;
+    uint8_t *const wp_start = wp;
+    px_put_u32le(wp, mn);
+    wp[4] = width;
+    wp += 5;
     uint64_t acc = 0;
     int accbits = 0;
     uint64_t mask = width >= 64 ? UINT64_MAX : ((width == 0) ? 0 : ((1ULL << width) - 1ULL));
@@ -112,22 +121,15 @@ static int pack_for(const uint32_t *vals, uint32_t n, px_buf_t *out) {
         acc |= (d & mask) << accbits;
         accbits += width;
         while (accbits >= 8) {
-            uint8_t byte = (uint8_t)(acc & 0xFFu);
-            if (px_buf_push(out, &byte, 1) != 0)
-                return -1;
+            *wp++ = (uint8_t)(acc & 0xFFu);
             acc >>= 8;
             accbits -= 8;
         }
     }
-    if (accbits > 0) {
-        uint8_t byte = (uint8_t)(acc & 0xFFu);
-        if (px_buf_push(out, &byte, 1) != 0)
-            return -1;
-    }
-    uint8_t ec[4];
-    px_put_u32le(ec, n_exc);
-    if (px_buf_push(out, ec, 4) != 0)
-        return -1;
+    if (accbits > 0)
+        *wp++ = (uint8_t)(acc & 0xFFu);
+    px_put_u32le(wp, n_exc);
+    wp += 4;
     if (n_exc) {
         uint64_t limit = width >= 32 ? UINT64_MAX : (1ULL << width);
         uint32_t prev_idx = 0;
@@ -135,19 +137,16 @@ static int pack_for(const uint32_t *vals, uint32_t n, px_buf_t *out) {
         for (uint32_t i = 0; i < n; i++) {
             uint64_t d = (uint64_t)(vals[i] - mn);
             if (d >= limit) {
-                uint8_t vb[10];
                 uint32_t idx_delta = have_prev ? (i - prev_idx - 1) : i;
-                size_t vn = px_varint_put(vb, idx_delta);
-                if (px_buf_push(out, vb, vn) != 0)
-                    return -1;
-                vn = px_varint_put(vb, d);
-                if (px_buf_push(out, vb, vn) != 0)
-                    return -1;
+                wp += px_varint_put(wp, idx_delta);
+                wp += px_varint_put(wp, d);
                 prev_idx = i;
                 have_prev = 1;
             }
         }
     }
+    out->len = (size_t)(wp - out->data);
+    (void)wp_start;
     return 0;
 }
 
@@ -283,6 +282,24 @@ struct pidx_builder {
     px_buf_t scratch_lower;
     void *scratch_toks; /* tok_t array, defined below */
     uint32_t scratch_toks_cap;
+    /* per-doc term grouping (hash by term -> occ runs), reuses slots
+     * across docs via generation stamps instead of sorting tokens */
+    struct doc_slot {
+        uint32_t gen;
+        uint32_t entry_idx;
+    } *doc_slots;
+    uint32_t doc_slots_cap;
+    uint32_t doc_gen;
+    struct doc_term {
+        const char *s;
+        uint32_t len;
+        uint32_t tf;
+        uint32_t n_occ;
+        uint32_t last_seq;
+        uint32_t seqs[PX_OCC_STORE_CAP];
+        uint32_t lines[PX_OCC_STORE_CAP];
+    } *doc_terms;
+    uint32_t doc_terms_cap;
 };
 
 static void *builder_arena_alloc(pidx_builder *b, size_t bytes) {
@@ -425,19 +442,6 @@ static int tok_push(tok_t **arr, uint32_t *n, uint32_t *cap, uint32_t off,
     return PIDX_OK;
 }
 
-static int tok_cmp(const void *a, const void *b) {
-    const tok_t *x = (const tok_t *)a;
-    const tok_t *y = (const tok_t *)b;
-    uint32_t m = x->len < y->len ? x->len : y->len;
-    int c = memcmp(x->s, y->s, m);
-    if (c != 0)
-        return c;
-    if (x->len != y->len)
-        return x->len < y->len ? -1 : 1;
-    if (x->seq != y->seq)
-        return x->seq < y->seq ? -1 : 1;
-    return 0;
-}
 
 static int emit_view(px_buf_t *lower, tok_t **arr, uint32_t *n, uint32_t *cap,
                      const char *s, size_t len, uint32_t line, uint32_t seq) {
@@ -560,6 +564,32 @@ int pidx_builder_mark_deleted(pidx_builder *b, uint32_t local_docid) {
     return PIDX_OK;
 }
 
+static int doc_slots_grow(pidx_builder *b, uint32_t n_entries) {
+    uint32_t ncap = b->doc_slots_cap ? b->doc_slots_cap * 2 : 8192;
+    struct doc_slot *ns =
+        (struct doc_slot *)calloc(ncap, sizeof *ns);
+    if (!ns)
+        return PIDX_ERR_NOMEM;
+    b->doc_gen++;
+    if (b->doc_gen == 0) {
+        /* generation wrapped: ns is zeroed anyway; restart at 1 */
+        b->doc_gen = 1;
+    }
+    uint32_t mask = ncap - 1;
+    for (uint32_t i = 0; i < n_entries; i++) {
+        struct doc_term *e = &b->doc_terms[i];
+        uint32_t at = (uint32_t)(px_hash(e->s, e->len) & mask);
+        while (ns[at].gen == b->doc_gen)
+            at = (at + 1) & mask;
+        ns[at].gen = b->doc_gen;
+        ns[at].entry_idx = i;
+    }
+    free(b->doc_slots);
+    b->doc_slots = ns;
+    b->doc_slots_cap = ncap;
+    return PIDX_OK;
+}
+
 int pidx_builder_add_doc(pidx_builder *b, const char *path, uint32_t path_len,
                          const void *payload, uint32_t payload_len,
                          const char *text, size_t text_len,
@@ -616,46 +646,93 @@ int pidx_builder_add_doc(pidx_builder *b, const char *path, uint32_t path_len,
         toks[t].s = (const char *)(lowerp->data + (uintptr_t)toks[t].s);
 
     uint32_t doc_tokens = 0;
-    if (rc == PIDX_OK && n_toks > 1)
-        qsort(toks, n_toks, sizeof *toks, tok_cmp);
     if (rc == PIDX_OK) {
-        uint32_t t = 0;
-        uint32_t lines_tmp[PX_MAX_POS];
-        uint32_t seqs_tmp[PX_MAX_POS];
-        while (t < n_toks) {
-            uint32_t run_end = t + 1;
-            uint32_t n_lines = 0;
-            uint32_t last_seq = UINT32_MAX;
-            while (run_end < n_toks && toks[run_end].len == toks[t].len &&
-                   memcmp(toks[run_end].s, toks[t].s, toks[t].len) == 0)
-                run_end++;
-            uint32_t occ_total = 0;
-            for (uint32_t x = t; x < run_end; x++) {
-                if (toks[x].seq != last_seq) {
-                    occ_total++;
-                    if (n_lines < PX_OCC_STORE_CAP) {
-                        lines_tmp[n_lines] = toks[x].line;
-                        seqs_tmp[n_lines] = toks[x].seq;
-                        n_lines++;
+        if (!b->doc_slots) {
+            /* first doc: allocate the slot table (gen stamps start 0) */
+            b->doc_slots_cap = 8192;
+            b->doc_slots =
+                (struct doc_slot *)calloc(b->doc_slots_cap, sizeof *b->doc_slots);
+            if (!b->doc_slots)
+                rc = PIDX_ERR_NOMEM;
+        }
+        uint32_t n_entries = 0;
+        if (rc == PIDX_OK) {
+            b->doc_gen++;
+            if (b->doc_gen == 0) {
+                memset(b->doc_slots, 0,
+                       b->doc_slots_cap * sizeof *b->doc_slots);
+                b->doc_gen = 1;
+            }
+            uint32_t mask = b->doc_slots_cap - 1;
+            for (uint32_t t = 0; t < n_toks && rc == PIDX_OK; t++) {
+                const char *ts = toks[t].s;
+                uint32_t tlen = toks[t].len;
+                uint32_t at = (uint32_t)(px_hash(ts, tlen) & mask);
+                while (b->doc_slots[at].gen == b->doc_gen) {
+                    struct doc_term *e =
+                        &b->doc_terms[b->doc_slots[at].entry_idx];
+                    if (e->len == tlen && memcmp(e->s, ts, tlen) == 0)
+                        break;
+                    at = (at + 1) & mask;
+                }
+                uint32_t eidx;
+                if (b->doc_slots[at].gen != b->doc_gen) {
+                    if (n_entries + 1 > b->doc_slots_cap * 3 / 4) {
+                        rc = doc_slots_grow(b, n_entries);
+                        if (rc != PIDX_OK)
+                            break;
+                        mask = b->doc_slots_cap - 1;
+                        at = (uint32_t)(px_hash(ts, tlen) & mask);
+                        while (b->doc_slots[at].gen == b->doc_gen)
+                            at = (at + 1) & mask;
                     }
-                    last_seq = toks[x].seq;
+                    if (n_entries == b->doc_terms_cap) {
+                        uint32_t ncap = b->doc_terms_cap
+                                            ? b->doc_terms_cap * 2
+                                            : 1024;
+                        struct doc_term *np = (struct doc_term *)realloc(
+                            b->doc_terms, (size_t)ncap * sizeof *np);
+                        if (!np) {
+                            rc = PIDX_ERR_NOMEM;
+                            break;
+                        }
+                        b->doc_terms = np;
+                        b->doc_terms_cap = ncap;
+                    }
+                    eidx = n_entries++;
+                    struct doc_term *e = &b->doc_terms[eidx];
+                    memset(e, 0, sizeof *e);
+                    e->s = ts;
+                    e->len = tlen;
+                    e->last_seq = UINT32_MAX;
+                    b->doc_slots[at].gen = b->doc_gen;
+                    b->doc_slots[at].entry_idx = eidx;
+                } else {
+                    eidx = b->doc_slots[at].entry_idx;
+                }
+                struct doc_term *e = &b->doc_terms[eidx];
+                if (toks[t].seq != e->last_seq) {
+                    e->tf++;
+                    if (e->n_occ < PX_OCC_STORE_CAP) {
+                        e->seqs[e->n_occ] = toks[t].seq;
+                        e->lines[e->n_occ] = toks[t].line;
+                        e->n_occ++;
+                    }
+                    e->last_seq = toks[t].seq;
                 }
             }
-            (void)occ_total;
-            bterm_t *term = builder_term(b, toks[t].s, toks[t].len, 1);
-            if (!term) {
-                rc = PIDX_ERR_NOMEM;
-                break;
+            for (uint32_t ei = 0; ei < n_entries && rc == PIDX_OK; ei++) {
+                struct doc_term *e = &b->doc_terms[ei];
+                bterm_t *term = builder_term(b, e->s, e->len, 1);
+                if (!term) {
+                    rc = PIDX_ERR_NOMEM;
+                    break;
+                }
+                rc = bterm_push_posting(b, term, docid, e->tf, e->seqs,
+                                        e->lines, e->n_occ);
+                if (rc == PIDX_OK)
+                    doc_tokens += e->tf;
             }
-            /* tf counts distinct occurrences (views of one raw token
-             * share a seq and must not inflate tf); stored occ pairs
-             * are capped at PX_OCC_STORE_CAP for size. */
-            rc = bterm_push_posting(b, term, docid, occ_total, seqs_tmp,
-                                    lines_tmp, n_lines);
-            if (rc != PIDX_OK)
-                break;
-            doc_tokens += occ_total;
-            t = run_end;
         }
     }
     b->scratch_toks = toks;
@@ -704,6 +781,8 @@ void pidx_builder_free(pidx_builder *b) {
     }
     px_buf_free(&b->scratch_lower);
     free(b->scratch_toks);
+    free(b->doc_slots);
+    free(b->doc_terms);
     free(b->terms);
     free(b->docs);
     free(b->deleted);

@@ -4,6 +4,7 @@
 #define PIDX_COMMON_H
 
 #include <stddef.h>
+#include <string.h>
 #include <stdint.h>
 #include <stdio.h>
 
@@ -78,8 +79,15 @@ typedef struct {
     size_t len;
     size_t cap;
 } px_buf_t;
-int px_buf_push(px_buf_t *b, const void *data, size_t len);
 int px_buf_reserve(px_buf_t *b, size_t need);
+static inline int px_buf_push(px_buf_t *b, const void *data, size_t len) {
+    if (len > b->cap - b->len && px_buf_reserve(b, b->len + len) != 0)
+        return -1;
+    if (len)
+        memcpy(b->data + b->len, data, len);
+    b->len += len;
+    return 0;
+}
 void px_buf_free(px_buf_t *b);
 
 #endif /* PIDX_COMMON_H */
