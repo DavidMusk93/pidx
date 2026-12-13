@@ -14,7 +14,7 @@
 #include <stdatomic.h>
 
 #define PX_MAGIC "PIDX"
-#define PX_VERSION 3u /* final-state format; no legacy versions */
+#define PX_VERSION 4u /* final-state format; no legacy versions */
 #define PX_TERM_BLOCK 32u
 #define PX_POST_BLOCK 64u
 #define PX_POST_HDR 28u /* max_tf, normf, n, entry_len, occ_len, first, last */
@@ -886,9 +886,10 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
     px_writer_t w;
     int w_live = 0;
     bterm_t **sorted = NULL;
-    uint64_t *post_off = NULL, *post_len = NULL;
+    uint64_t *post_off = NULL, *post_len = NULL, *occ_base = NULL;
     px_buf_t block = {0};
     px_buf_t occbuf = {0};
+    px_buf_t posibuf = {0}; /* occurrences, block-order, separate */
 
     uint32_t n_terms = 0;
     for (uint32_t i = 0; i < b->table_size; i++)
@@ -897,7 +898,8 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
     sorted = (bterm_t **)malloc((n_terms ? n_terms : 1) * sizeof *sorted);
     post_off = (uint64_t *)calloc(n_terms ? n_terms : 1, sizeof(uint64_t));
     post_len = (uint64_t *)calloc(n_terms ? n_terms : 1, sizeof(uint64_t));
-    if (!sorted || !post_off || !post_len)
+    occ_base = (uint64_t *)calloc(n_terms ? n_terms : 1, sizeof(uint64_t));
+    if (!sorted || !post_off || !post_len || !occ_base)
         goto done;
     {
         uint32_t si = 0;
@@ -911,7 +913,7 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
         goto done;
     w_live = 1;
 
-    px_section_t secs[5];
+    px_section_t secs[6];
     uint32_t n_secs = 0;
 
     if (px_writer_align8(&w) != 0)
@@ -968,6 +970,7 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
     for (uint32_t t = 0; t < n_terms; t++) {
         bterm_t *term = sorted[t];
         post_off[t] = px_writer_tell(&w);
+        occ_base[t] = posibuf.len;
         uint32_t p = 0;
         while (p < term->n_posts) {
             uint32_t chunk = term->n_posts - p;
@@ -1034,14 +1037,26 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
             px_put_u32le(hdr + 20, term->posts[p].docid);
             px_put_u32le(hdr + 24, term->posts[p + chunk - 1].docid);
             if (px_writer_write(&w, hdr, sizeof hdr) != 0 ||
-                px_writer_write(&w, block.data, block.len) != 0 ||
-                px_writer_write(&w, occbuf.data, occbuf.len) != 0)
+                px_writer_write(&w, block.data, block.len) != 0)
+                goto done;
+            /* occurrences go to the separate POSI section */
+            if (occbuf.len &&
+                px_buf_push(&posibuf, occbuf.data, occbuf.len) != 0)
                 goto done;
             p += chunk;
         }
         post_len[t] = px_writer_tell(&w) - post_off[t];
     }
     secs[n_secs].len = px_writer_tell(&w) - post_start;
+    n_secs++;
+
+    if (px_writer_align8(&w) != 0)
+        goto done;
+    secs[n_secs].offset = px_writer_tell(&w);
+    memcpy(secs[n_secs].fourcc, "POSI", 4);
+    secs[n_secs].len = posibuf.len;
+    if (px_writer_write(&w, posibuf.data, posibuf.len) != 0)
+        goto done;
     n_secs++;
 
     if (px_writer_align8(&w) != 0)
@@ -1075,13 +1090,14 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
             uint8_t eh[2];
             eh[0] = (uint8_t)shared;
             eh[1] = (uint8_t)suffix_len;
-            uint8_t fx[12];
+            uint8_t fx[16];
             px_put_u32le(fx + 0, term->n_posts);
             px_put_u32le(fx + 4, (uint32_t)post_off[base + x]);
             px_put_u32le(fx + 8, (uint32_t)post_len[base + x]);
+            px_put_u32le(fx + 12, (uint32_t)occ_base[base + x]);
             if (px_buf_push(&occbuf, eh, 2) != 0 ||
                 px_buf_push(&occbuf, term->term + shared, suffix_len) != 0 ||
-                px_buf_push(&occbuf, fx, 12) != 0)
+                px_buf_push(&occbuf, fx, 16) != 0)
                 goto done;
             prev = term->term;
             prev_len = term->len;
@@ -1134,9 +1150,11 @@ done:
         fclose(w.fp);
     free(post_off);
     free(post_len);
+    free(occ_base);
     free(sorted);
     px_buf_free(&block);
     px_buf_free(&occbuf);
+    px_buf_free(&posibuf);
     pidx_builder_free(b);
     return rc;
 }
@@ -1169,6 +1187,7 @@ struct pidx_reader {
     pthread_mutex_t suffix_mu;
     int suffix_mu_ready;
     uint64_t docid_base;
+    uint64_t posi_off; /* POSI section offset (occurrences) */
     const uint8_t *dele; /* DELE bitmap or NULL */
     uint64_t dele_len;
 };
@@ -1205,6 +1224,7 @@ typedef struct {
     uint32_t df;
     uint64_t post_off;
     uint64_t post_len;
+    uint64_t occ_base; /* this term's start inside POSI */
     uint32_t ordinal;
 } term_meta_t;
 
@@ -1238,7 +1258,7 @@ static int decode_term_block_entry(const pidx_reader *r, uint32_t block_off,
         uint32_t shared = p[0];
         uint32_t suffix_len = p[1];
         p += 2;
-        if (p + suffix_len + 12 > end || shared > cur_len ||
+        if (p + suffix_len + 16 > end || shared > cur_len ||
             shared + suffix_len > PX_TERM_MAX)
             return -1;
         if (i == x) {
@@ -1248,6 +1268,7 @@ static int decode_term_block_entry(const pidx_reader *r, uint32_t block_off,
             meta->df = px_get_u32le(p);
             meta->post_off = px_get_u32le(p + 4);
             meta->post_len = px_get_u32le(p + 8);
+            meta->occ_base = px_get_u32le(p + 12);
             meta->ordinal = 0; /* filled by caller */
             buf[*out_len] = '\0';
             return 0;
@@ -1256,7 +1277,7 @@ static int decode_term_block_entry(const pidx_reader *r, uint32_t block_off,
         memcpy(buf + shared, p, suffix_len);
         cur_len = shared + suffix_len;
         buf[cur_len] = '\0';
-        p += suffix_len + 12;
+        p += suffix_len + 16;
     }
     return -1;
 }
@@ -1351,7 +1372,7 @@ static int ensure_term_index(pidx_reader *r) {
                 if (pos + 2 > sec_end)
                     goto done;
                 uint32_t suffix_len = r->base[pos + 1];
-                pos += 2 + suffix_len + 12;
+                pos += 2 + suffix_len + 16;
                 if (pos > sec_end)
                     goto done;
             }
@@ -1470,6 +1491,10 @@ pidx_reader *pidx_open(const char *path, uint32_t flags, int *err) {
                 goto done;
             }
         }
+    }
+    {
+        const px_section_t *posi_sec = reader_section(r, "POSI");
+        r->posi_off = posi_sec ? posi_sec->offset : 0;
     }
     /* lazy suffix cache allocation (no POST scan at open) */
     {
@@ -1618,7 +1643,8 @@ typedef struct {
     uint64_t post_end;
     float block_max_norm;
     uint32_t n;
-    uint32_t payload_len; /* total block payload (entries+occs) */
+    uint32_t payload_len; /* POST stride: entries only (v4+) */
+    uint32_t occ_len;     /* occurrence bytes, located in POSI */
     uint32_t entry_len;   /* v3: entries-only prefix length */
     uint32_t first_doc, last_doc;
     uint32_t docs[PX_POST_BLOCK];
@@ -1696,8 +1722,7 @@ static const float *reader_term_suffix(pidx_reader *r, uint32_t ordinal,
     uint64_t off = meta->post_off;
     uint64_t end = meta->post_off + meta->post_len;
     while (off + PX_POST_HDR <= end) {
-        uint32_t payload_len = px_get_u32le(r->base + off + 12) +
-                               px_get_u32le(r->base + off + 16);
+        uint32_t payload_len = px_get_u32le(r->base + off + 12);
         nb++;
         off += PX_POST_HDR + payload_len;
     }
@@ -1709,8 +1734,7 @@ static const float *reader_term_suffix(pidx_reader *r, uint32_t ordinal,
     uint32_t i = 0;
     off = meta->post_off;
     while (off + PX_POST_HDR <= end) {
-        uint32_t payload_len = px_get_u32le(r->base + off + 12) +
-                               px_get_u32le(r->base + off + 16);
+        uint32_t payload_len = px_get_u32le(r->base + off + 12);
         uint32_t bits = px_get_u32le(r->base + off + 4);
         memcpy(&arr[i++], &bits, 4);
         off += PX_POST_HDR + payload_len;
@@ -1766,7 +1790,8 @@ static int cursor_load_header(const pidx_reader *r, cursor_t *c) {
     c->max_tf_v2 = px_get_u32le(p + 0);
     c->n = px_get_u32le(p + 8);
     c->entry_len = px_get_u32le(p + 12);
-    c->payload_len = c->entry_len + px_get_u32le(p + 16);
+    c->occ_len = px_get_u32le(p + 16);
+    c->payload_len = c->entry_len; /* POST holds entries only */
     c->first_doc = px_get_u32le(p + 20);
     c->last_doc = px_get_u32le(p + 24);
     c->pos = 0;
@@ -2404,15 +2429,17 @@ static int decode_doc_occs(const pidx_reader *r, const term_meta_t *meta,
     *n_out = 0;
     uint64_t off = meta->post_off;
     uint64_t end = meta->post_off + meta->post_len;
+    uint64_t occ_pos = meta->occ_base; /* this term's POSI start */
     while (off + PX_POST_HDR <= end) {
         const uint8_t *hdr = r->base + off;
         uint32_t n = px_get_u32le(hdr + 8);
         uint32_t entry_len = px_get_u32le(hdr + 12);
-        uint32_t payload_len = entry_len + px_get_u32le(hdr + 16);
+        uint32_t occ_len = px_get_u32le(hdr + 16);
         uint32_t first = px_get_u32le(hdr + 20);
         uint32_t last = px_get_u32le(hdr + 24);
         const uint8_t *p = hdr + PX_POST_HDR;
-        const uint8_t *pend = p + payload_len;
+        const uint8_t *pend =
+            r->base + r->posi_off + occ_pos + occ_len; /* occ block */
         if (docid >= first && docid <= last) {
             const uint8_t *ep = p;
             const uint8_t *eend = p + entry_len;
@@ -2455,7 +2482,7 @@ static int decode_doc_occs(const pidx_reader *r, const term_meta_t *meta,
                 free(lined);
                 return -1;
             }
-            const uint8_t *op = p + entry_len;
+            const uint8_t *op = r->base + r->posi_off + occ_pos;
             const uint8_t *oend = pend;
             size_t u1 = unpack_for(op, oend, total_occ, seqd);
             size_t u2 = u1 ? unpack_for(op + u1, oend, total_occ, lined) : 0;
@@ -2481,7 +2508,8 @@ static int decode_doc_occs(const pidx_reader *r, const term_meta_t *meta,
             free(lined);
             return 1;
         }
-        off += PX_POST_HDR + payload_len;
+        off += PX_POST_HDR + entry_len;
+        occ_pos += occ_len;
     }
     return 0;
 }
@@ -2793,6 +2821,7 @@ typedef struct {
     uint32_t len;
     uint64_t df;
     uint64_t post_off, post_len;
+    uint64_t occ_base;
 } merged_term_t;
 
 typedef struct {
@@ -2801,6 +2830,7 @@ typedef struct {
     double *doc_k;            /* per-doc BM25 K, built once per merge */
     double avg_len;
     int err;
+    px_buf_t *posi; /* occurrences sink (separate POSI section) */
     const uint8_t *deleted_bits; /* global tombstone bitmap or NULL */
     uint64_t deleted_bytes;
     /* current output block accumulator */
@@ -2879,8 +2909,10 @@ static int merge_flush_block(merge_ctx_t *ctx) {
         px_put_u32le(hdr + 20, ctx->docs[0]);
         px_put_u32le(hdr + 24, ctx->docs[ctx->n - 1]);
         if (px_writer_write(ctx->w, hdr, sizeof hdr) != 0 ||
-            px_writer_write(ctx->w, block.data, block.len) != 0 ||
-            px_writer_write(ctx->w, occbuf.data, occbuf.len) != 0)
+            px_writer_write(ctx->w, block.data, block.len) != 0)
+            ctx->err = 1;
+        if (!ctx->err && occbuf.len && ctx->posi &&
+            px_buf_push(ctx->posi, occbuf.data, occbuf.len) != 0)
             ctx->err = 1;
     }
     px_buf_free(&block);
@@ -2919,13 +2951,14 @@ static int merge_feed_term(merge_ctx_t *ctx, pidx_reader *r,
     uint64_t end = meta->post_off + meta->post_len;
     uint32_t lines_tmp[PX_MAX_POS];
     uint32_t seqs_tmp[PX_MAX_POS];
+    uint64_t occ_pos = meta->occ_base;
     while (off + PX_POST_HDR <= end) {
         const uint8_t *hdr = r->base + off;
         uint32_t n = px_get_u32le(hdr + 8);
         uint32_t entry_len = px_get_u32le(hdr + 12);
         uint32_t occ_len = px_get_u32le(hdr + 16);
         uint32_t first = px_get_u32le(hdr + 20);
-        uint32_t payload_len = entry_len + occ_len;
+        uint32_t payload_len = entry_len; /* POST holds entries only */
         const uint8_t *ep = hdr + PX_POST_HDR;
         const uint8_t *eend = ep + entry_len;
         uint32_t gaps[PX_POST_BLOCK];
@@ -2955,7 +2988,7 @@ static int merge_feed_term(merge_ctx_t *ctx, pidx_reader *r,
             free(lined);
             return -1;
         }
-        const uint8_t *op = ep;
+        const uint8_t *op = r->base + r->posi_off + occ_pos;
         const uint8_t *oend = op + occ_len;
         size_t u1 = unpack_for(op, oend, total_occ, seqd);
         size_t u2 = u1 ? unpack_for(op + u1, oend, total_occ, lined) : 0;
@@ -3011,6 +3044,7 @@ int pidx_merge2(const char *const *segment_paths, uint32_t n_segments,
     int w_live = 0;
     merge_ctx_t ctx;
     memset(&ctx, 0, sizeof ctx);
+    px_buf_t posibuf = {0};
     if (!readers || !order || !str_base)
         goto done;
 
@@ -3122,8 +3156,9 @@ int pidx_merge2(const char *const *segment_paths, uint32_t n_segments,
         goto done;
     w_live = 1;
     ctx.w = &w;
+    ctx.posi = &posibuf;
 
-    px_section_t secs[4];
+    px_section_t secs[5];
     uint32_t n_secs = 0;
     /* STRN: concatenate, record per-segment string bases */
     if (px_writer_align8(&w) != 0)
@@ -3215,6 +3250,7 @@ int pidx_merge2(const char *const *segment_paths, uint32_t n_segments,
         mt->term[blen] = '\0';
         mt->len = blen;
         mt->post_off = px_writer_tell(&w);
+        mt->occ_base = posibuf.len;
         ctx.n = 0;
         ctx.n_lines_total = 0;
         /* all segments carrying this term, in docid order */
@@ -3234,6 +3270,14 @@ int pidx_merge2(const char *const *segment_paths, uint32_t n_segments,
         mt->post_len = px_writer_tell(&w) - mt->post_off;
     }
     secs[n_secs].len = px_writer_tell(&w) - post_start;
+    n_secs++;
+    if (px_writer_align8(&w) != 0)
+        goto done;
+    secs[n_secs].offset = px_writer_tell(&w);
+    memcpy(secs[n_secs].fourcc, "POSI", 4);
+    secs[n_secs].len = posibuf.len;
+    if (px_writer_write(&w, posibuf.data, posibuf.len) != 0)
+        goto done;
     n_secs++;
     /* TERM */
     if (px_writer_align8(&w) != 0)
@@ -3265,13 +3309,14 @@ int pidx_merge2(const char *const *segment_paths, uint32_t n_segments,
             uint8_t eh[2];
             eh[0] = (uint8_t)shared;
             eh[1] = (uint8_t)(mt->len - shared);
-            uint8_t fx[12];
+            uint8_t fx[16];
             px_put_u32le(fx + 0, (uint32_t)mt->df);
             px_put_u32le(fx + 4, (uint32_t)mt->post_off);
             px_put_u32le(fx + 8, (uint32_t)mt->post_len);
+            px_put_u32le(fx + 12, (uint32_t)mt->occ_base);
             if (px_writer_write(&w, eh, 2) != 0 ||
                 px_writer_write(&w, mt->term + shared, mt->len - shared) != 0 ||
-                px_writer_write(&w, fx, 12) != 0)
+                px_writer_write(&w, fx, 16) != 0)
                 goto done;
             prev = mt->term;
             prev_len = mt->len;
@@ -3304,6 +3349,7 @@ done:
     free((void *)ctx.deleted_bits);
     free(ctx.seqs);
     free(ctx.lines);
+    px_buf_free(&posibuf);
     free(iters);
     free(mterms);
     free(doc_lens);
