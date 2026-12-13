@@ -133,3 +133,16 @@ per doc instead of two per posting; values bit-identical) and a
 chunked 8-byte hash for build-time term tables. auto_bench vs
 the v0.12.0 baseline: **pass +4.72%** (duration 14.05 s -> 13.41 s,
 identical digest). Receipt `auto-bench-receipt-r11.json`.
+
+## Round 13 (impact-head seeding): rejected by the gate
+
+Candidate: per-term impact-head lists (IMPC section, top-64 by
+tf-norm) used to seed top-k/theta before docid-ordered WAND.
+Correct (digest identical) but **loses on the synthetic corpus:
+17.56 s vs 15.02 s baseline (baseline +16.9%)**. On dense
+uniform-score workloads phase-0 seek-fill decodes blocks that
+WAND then re-decodes, and theta seeding adds little because
+dense candidates raise theta quickly anyway. **Reverted** to
+the round-12 code (block size 64, PX_VERSION=3); receipts kept
+as evidence. A sparse-only variant (monotonic seek-fill, no
+re-decode) remains a documented future experiment, not shipped.

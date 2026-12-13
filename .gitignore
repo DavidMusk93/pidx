@@ -8,3 +8,7 @@ bench/compare/tantivy-index/
 bench/compare/pidx-result.json
 bench/compare/tantivy-result.json
 bench/compare/tantivy-bench/target/
+bench/compare/auto-bench-baseline.json
+bench/compare/auto-bench-candidate.json
+bench/compare/auto-bench-candidate2.json
+bench/compare/auto-bench-candidate-r*.json
