@@ -66,7 +66,7 @@
       "kind": "native_binary",
       "revision": "a9d3563a3ab7c700d29acb4f7188fcc6af36233f",
       "runtime": "gcc 12.2.0 -O3",
-      "executable_sha256": "83da0b2ae7ff0ca63af32f29ffd887ac6b8ddd8bd97d94443feb64e483f536fb",
+      "executable_sha256": "28f70498c44e68bb79de7899be6e6763da96a9f321c99c7de33af1669c13156e",
       "runtime_artifacts": [],
       "argv": [
         "<workdir>/build/pidx-compare",
@@ -78,12 +78,12 @@
       "cwd": "<workdir>"
     },
     {
-      "id": "candidate-r9",
-      "name": "pidx perf round 9 (impact-ordered blocks + TA)",
+      "id": "candidate-r10",
+      "name": "pidx perf round 10 (impact blocks + TA, sound termination)",
       "kind": "native_binary",
-      "revision": "9d54082654342555efd353fdf91f98e810cd5fb7",
+      "revision": "ed8bdde4e6ae193fe00d4eb688dad8991d940b4b",
       "runtime": "gcc 12.2.0 -O3",
-      "executable_sha256": "d1f1148f4cec2a7ec08e28d0bf9ee527c2b87ec12053b879084eb03a945ea225",
+      "executable_sha256": "1e6635332b2fbea00fb5a374ba2df88a0c2a2483d104f93d24e5a8bef582296b",
       "runtime_artifacts": [],
       "argv": [
         "<workdir>/build/pidx-compare",

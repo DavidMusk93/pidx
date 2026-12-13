@@ -111,3 +111,17 @@ neutral-to-slightly-negative on dense zipf workloads and positive
 on sparse real-identifier workloads; shipped with both receipts
 attached (r8, r9) rather than claimed as a synthetic win. The
 v0.12.0 binary remains the synthetic-corpus baseline to beat.
+
+## Round 10 (TA / impact-ordered blocks): rejected by the gate
+
+Impact-ordered blocks + threshold-algorithm search: correct
+results (digest identical) but **56.1 s vs 14.5 s baseline**
+on the synthetic corpus — TA reads through a hash map and, on
+dense uniform-score workloads, cannot stop early enough to
+beat docid-ordered WAND streaming. Two soundness bugs were
+caught en route (range-bound pivot; partial-potential
+termination) by the dst oracle and the digest gate. **Reverted**
+to the v0.13.0 source (docid-ordered blocks + WAND); the
+experiment, its receipts (`auto-bench-receipt-r10.json`), and
+the revert are kept as evidence. Impact ordering remains a
+roadmap item gated on a sparse-workload-first re-trial.

@@ -299,10 +299,6 @@ struct pidx_builder {
         uint8_t data[];
     } *arena_head;
     px_buf_t scratch_lower;
-    float *norm_scratch;
-    uint32_t norm_cap;
-    void *blkdesc_scratch;
-    uint32_t blkdesc_cap;
     void *scratch_toks; /* tok_t array, defined below */
     uint32_t scratch_toks_cap;
     /* per-doc term grouping (hash by term -> occ runs), reuses slots
@@ -856,8 +852,6 @@ void pidx_builder_free(pidx_builder *b) {
             ch = next;
         }
     }
-    free(b->norm_scratch);
-    free(b->blkdesc_scratch);
     px_buf_free(&b->scratch_lower);
     free(b->scratch_toks);
     free(b->doc_slots);
@@ -938,69 +932,11 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
     for (uint32_t t = 0; t < n_terms; t++) {
         bterm_t *term = sorted[t];
         post_off[t] = px_writer_tell(&w);
-        /* Impact-ordered blocks: chop docid-ordered postings into
-         * blocks, then emit blocks by descending max tf-norm.
-         * Within a block docids stay ascending (seek/phrase paths
-         * keep working); block order gives TA a sound threshold. */
-        typedef struct {
-            uint32_t start, count;
-            float norm;
-        } blkdesc_t;
-        uint32_t nb_term =
-            (term->n_posts + PX_POST_BLOCK - 1) / PX_POST_BLOCK;
-        if (nb_term > b->blkdesc_cap) {
-            uint32_t ncap = nb_term;
-            blkdesc_t *np = (blkdesc_t *)realloc(b->blkdesc_scratch,
-                                                 ncap * sizeof *np);
-            if (!np)
-                goto done;
-            b->blkdesc_scratch = np;
-            b->blkdesc_cap = ncap;
-        }
-        {
-            blkdesc_t *descs = (blkdesc_t *)b->blkdesc_scratch;
-            double avgl_all = b->n_docs
-                                  ? (double)b->total_tokens / (double)b->n_docs
-                                  : 1.0;
-            for (uint32_t bi = 0; bi < nb_term; bi++) {
-                uint32_t st = bi * PX_POST_BLOCK;
-                uint32_t cnt = term->n_posts - st;
-                if (cnt > PX_POST_BLOCK)
-                    cnt = PX_POST_BLOCK;
-                float mn2 = 0.0f;
-                for (uint32_t x = st; x < st + cnt; x++) {
-                    bposting_t *post = &term->posts[x];
-                    double f = (double)post->tf;
-                    double dl = b->docs[post->docid - b->docid_base].token_len
-                                    ? (double)b->docs[post->docid - b->docid_base].token_len
-                                    : 1.0;
-                    double norm = (f * 2.2) /
-                                  (f + 1.2 * (0.25 + 0.75 * dl / avgl_all));
-                    if ((float)norm > mn2)
-                        mn2 = (float)norm;
-                }
-                descs[bi].start = st;
-                descs[bi].count = cnt;
-                descs[bi].norm = mn2;
-            }
-            /* insertion sort blocks by norm desc (nb_term is small
-             * in practice; qsort with a comparator would need the
-             * descriptor type visible — insertion is fine here) */
-            for (uint32_t a = 1; a < nb_term; a++) {
-                blkdesc_t key = descs[a];
-                uint32_t bb = a;
-                while (bb > 0 && descs[bb - 1].norm < key.norm) {
-                    descs[bb] = descs[bb - 1];
-                    bb--;
-                }
-                descs[bb] = key;
-            }
-        }
-        uint32_t blk_i = 0;
-        while (blk_i < nb_term) {
-            uint32_t p = ((blkdesc_t *)b->blkdesc_scratch)[blk_i].start;
-            uint32_t chunk = ((blkdesc_t *)b->blkdesc_scratch)[blk_i].count;
-            blk_i++;
+        uint32_t p = 0;
+        while (p < term->n_posts) {
+            uint32_t chunk = term->n_posts - p;
+            if (chunk > PX_POST_BLOCK)
+                chunk = PX_POST_BLOCK;
             block.len = 0;
             occbuf.len = 0;
             float block_max_norm = 0.0f;
@@ -1067,6 +1003,7 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
                 px_writer_write(&w, block.data, block.len) != 0 ||
                 px_writer_write(&w, occbuf.data, occbuf.len) != 0)
                 goto done;
+            p += chunk;
         }
         post_len[t] = px_writer_tell(&w) - post_off[t];
     }
@@ -1667,20 +1604,9 @@ typedef struct {
     pidx_query_metrics_t *metrics;
 } cursor_t;
 
-typedef struct {
-    uint32_t docid;
-    uint32_t gen;
-    uint64_t mask;
-    double score;
-    uint8_t counted;
-} seen_entry_t;
-
 struct pidx_scratch {
     pidx_query_metrics_t metrics;
     uint64_t blk_total;
-    seen_entry_t *seen;
-    uint32_t seen_cap;
-    uint32_t seen_gen;
     cursor_t cursors[PX_MAX_QUERY_TERMS];
     uint32_t n_cursors;
     pidx_hit *hits;
@@ -1698,7 +1624,6 @@ void pidx_scratch_free(pidx_scratch *s) {
     if (!s)
         return;
     free(s->hits);
-    free(s->seen);
     px_buf_free(&s->terms_buf);
     free(s);
 }
@@ -1718,6 +1643,69 @@ void pidx_scratch_reset_metrics(pidx_scratch *s) {
  * Returns a borrowed array of *n_blocks_out floats owned by the
  * reader, or NULL if allocation fails (callers then skip the
  * suffix bound for this query). Thread-safe via the reader mutex. */
+static const float *reader_term_suffix(pidx_reader *r, uint32_t ordinal,
+                                       const term_meta_t *meta,
+                                       uint32_t *n_blocks_out,
+                                       pidx_query_metrics_t *metrics) {
+    *n_blocks_out = 0;
+    if (ordinal >= r->term_count)
+        return NULL;
+    pthread_mutex_lock(&r->suffix_mu);
+    if (r->term_suffix_state[ordinal]) {
+        const float *out = r->term_suffix[ordinal];
+        *n_blocks_out = r->term_suffix_blocks[ordinal];
+        pthread_mutex_unlock(&r->suffix_mu);
+        return out;
+    }
+    /* count blocks */
+    uint32_t nb = 0;
+    uint64_t off = meta->post_off;
+    uint64_t end = meta->post_off + meta->post_len;
+    while (off + PX_POST_HDR <= end) {
+        uint32_t payload_len = px_get_u32le(r->base + off + 12) +
+                               px_get_u32le(r->base + off + 16);
+        nb++;
+        off += PX_POST_HDR + payload_len;
+    }
+    float *arr = (float *)malloc((nb ? nb : 1) * sizeof(float));
+    if (!arr) {
+        pthread_mutex_unlock(&r->suffix_mu);
+        return NULL;
+    }
+    uint32_t i = 0;
+    off = meta->post_off;
+    while (off + PX_POST_HDR <= end) {
+        uint32_t payload_len = px_get_u32le(r->base + off + 12) +
+                               px_get_u32le(r->base + off + 16);
+        uint32_t bits = px_get_u32le(r->base + off + 4);
+        memcpy(&arr[i++], &bits, 4);
+        off += PX_POST_HDR + payload_len;
+    }
+    float run = 0.0f;
+    for (uint32_t x = nb; x-- > 0;) {
+        if (arr[x] > run)
+            run = arr[x];
+        arr[x] = run;
+    }
+    r->term_suffix[ordinal] = arr;
+    r->term_suffix_blocks[ordinal] = nb;
+    r->term_suffix_state[ordinal] = 1;
+    if (metrics)
+        metrics->suffix_terms_built++;
+    pthread_mutex_unlock(&r->suffix_mu);
+    *n_blocks_out = nb;
+    return arr;
+}
+
+static double bm25_score(double idf, uint32_t tf, uint32_t doc_len,
+                         double avg_len) {
+    const double k1 = 1.2, b = 0.75;
+    double dl = doc_len ? (double)doc_len : 1.0;
+    double av = avg_len > 0.0 ? avg_len : 1.0;
+    double f = (double)tf;
+    return idf * (f * (k1 + 1.0)) / (f + k1 * (1.0 - b + b * dl / av));
+}
+
 /* Per-doc BM25 length normalization K = k1*(1-b+b*dl/avg), shared by
  * all terms scoring the same candidate doc. */
 static double bm25_k(uint32_t doc_len, double avg_len) {
@@ -1814,18 +1802,72 @@ static int cursor_advance_posting(const pidx_reader *r, cursor_t *c) {
 
 /* Seek cursor to first posting >= target, jumping whole blocks by
  * header (no decode) when the block ends before target. */
+static void cursor_seek_to(const pidx_reader *r, cursor_t *c,
+                           uint32_t target) {
+    while (c->active) {
+        if (!c->decoded && target > c->last_doc) {
+            cursor_advance_block(r, c);
+            continue;
+        }
+        if (!c->decoded && cursor_decode(r, c) != 0) {
+            c->active = 0;
+            return;
+        }
+        while (c->pos < c->n && c->docs[c->pos] < target)
+            c->pos++;
+        if (c->pos < c->n)
+            return;
+        cursor_advance_block(r, c);
+    }
+}
+
+static uint32_t cursor_cur_doc(const pidx_reader *r, cursor_t *c) {
+    if (!c->active)
+        return UINT32_MAX;
+    if (!c->decoded && cursor_decode(r, c) != 0) {
+        c->active = 0;
+        return UINT32_MAX;
+    }
+    return c->docs[c->pos];
+}
+
+
 /* Block-max upper bound contribution of cursor c for a hypothetical
  * match at docid `cand` with the given document length. */
+static double cursor_ub(const pidx_reader *r, const cursor_t *c,
+                        uint32_t cand, uint32_t cand_len, double avg_len) {
+    if (!c->active)
+        return 0.0;
+    (void)cand_len;
+    (void)avg_len;
+    if (cand <= c->last_doc) {
+        return c->idf * (double)c->block_max_norm;
+    }
+    /* candidate is past this block: use the next block's bound */
+    uint64_t next_off = c->block_off + PX_POST_HDR + c->payload_len;
+    if (next_off + PX_POST_HDR > c->post_end)
+        return 0.0;
+    uint32_t bits = px_get_u32le(r->base + next_off + 4);
+    float next_norm;
+    memcpy(&next_norm, &bits, 4);
+    return c->idf * (double)next_norm;
+}
+
+static int hits_push_min(pidx_scratch *s, uint32_t k, pidx_hit hit) {
+    /* s->hits is a small unsorted top-k array managed by caller logic in
+     * pidx_search; this helper only appends when below capacity. */
+    (void)k;
+    (void)hit;
+    (void)s;
+    return 0;
+}
+
 static int hit_worse(const pidx_hit *a, const pidx_hit *b) {
     /* true if a ranks below b (lower score, or equal score & higher id) */
     if (a->score != b->score)
         return a->score < b->score;
     return a->docid > b->docid;
 }
-
-static int topk_offer(pidx_scratch *s, uint32_t *n_hits, uint32_t k,
-                      pidx_hit hit);
-static void topk_sort(pidx_scratch *s, uint32_t n_hits);
 
 int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
                 uint32_t k, pidx_hit *out, uint32_t *n_out) {
@@ -1926,29 +1968,7 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
         return PIDX_OK;
 
     (void)ensure_doc_lens(r);
-    /* ---- TA (threshold algorithm) over impact-ordered blocks ----
-     * Postings per term are stored in blocks sorted by descending
-     * max tf-norm; within a block docids ascend. Read postings from
-     * all lists in rounds, accumulate partial scores in a hash map,
-     * and stop as soon as the sum of head bounds (idf * current
-     * block norm per term — an upper bound for every unseen doc,
-     * since blocks are norm-descending) is strictly below the
-     * current kth score. Exact top-k by (score desc, docid asc):
-     * stopping only on strict < keeps equal-score smaller-docid
-     * candidates discoverable. */
-    if (!s->seen) {
-        s->seen_cap = 4096;
-        s->seen = (seen_entry_t *)calloc(s->seen_cap, sizeof *s->seen);
-        if (!s->seen)
-            return PIDX_ERR_NOMEM;
-        s->seen_gen = 0;
-    }
-    s->seen_gen++;
-    if (s->seen_gen == 0) {
-        memset(s->seen, 0, s->seen_cap * sizeof *s->seen);
-        s->seen_gen = 1;
-    }
-    (void)ensure_doc_lens(r);
+    /* resolve terms to cursors */
     s->blk_total = 0;
     s->n_cursors = 0;
     for (uint32_t t = 0; t < n_terms; t++) {
@@ -1971,6 +1991,8 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
         if (cursor_load_header(r, c) != 0)
             return PIDX_OK;
     }
+
+    /* top-k maintenance in scratch hits array (unsorted, k small) */
     if (s->hits_cap < k) {
         pidx_hit *nh = (pidx_hit *)realloc(s->hits, k * sizeof *nh);
         if (!nh)
@@ -1980,82 +2002,50 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
     }
     uint32_t n_hits = 0;
     double theta = -1.0;
-    uint32_t seen_count = 0;
-    uint64_t all_mask = (n_terms >= 64) ? UINT64_MAX : ((1ULL << n_terms) - 1ULL);
-    uint64_t ta_rounds = 0;
-    for (;;) {
-        ta_rounds++;
-        int progress = 0;
-        for (uint32_t ci = 0; ci < s->n_cursors; ci++) {
-            cursor_t *c = &s->cursors[ci];
-            if (!c->active)
-                continue;
-            if (!c->decoded && cursor_decode(r, c) != 0) {
-                c->active = 0;
-                continue;
-            }
-            if (c->pos >= c->n) {
+    /* attempt gates: suffix/range checks only re-run when the cursor
+     * block state or the hit count changed since the last attempt */
+    uint64_t last_suffix_sig = UINT64_MAX;
+    uint32_t last_suffix_hits = UINT32_MAX;
+    uint32_t last_cand_len_doc = UINT32_MAX;
+    uint32_t last_cand_len = 0;
+
+    /* Single-term fast path: header-only block skipping. The block
+     * bound (idf * block_max_norm) is a true per-block score upper
+     * bound, so blocks at or below theta are skipped undecoded. */
+    if (s->n_cursors == 1) {
+        cursor_t *c = &s->cursors[0];
+        const px_section_t *docs_sec = reader_section(r, "DOCS");
+        while (c->active) {
+            if (n_hits >= k && c->idf * (double)c->block_max_norm <= theta) {
+                s->metrics.blocks_skipped++;
                 cursor_advance_block(r, c);
-                if (!c->active)
-                    continue;
-                if (cursor_decode(r, c) != 0) {
-                    c->active = 0;
-                    continue;
-                }
-            }
-            uint32_t docid = c->docs[c->pos];
-            uint32_t tf = c->tfs[c->pos];
-            cursor_advance_posting(r, c);
-            progress = 1;
-            if (reader_is_deleted(r, docid))
                 continue;
-            /* seen-map probe (grow at 70% load) */
-            if ((seen_count + 1) * 10 > s->seen_cap * 7) {
-                uint32_t ncap = s->seen_cap * 2;
-                seen_entry_t *ns =
-                    (seen_entry_t *)calloc(ncap, sizeof *ns);
-                if (!ns)
-                    return PIDX_ERR_NOMEM;
-                uint32_t nmask = ncap - 1;
-                for (uint32_t si = 0; si < s->seen_cap; si++) {
-                    seen_entry_t *e = &s->seen[si];
-                    if (e->gen != s->seen_gen)
-                        continue;
-                    uint32_t at = (e->docid * 2654435761u) & nmask;
-                    while (ns[at].gen == s->seen_gen)
-                        at = (at + 1) & nmask;
-                    ns[at] = *e;
-                }
-                free(s->seen);
-                s->seen = ns;
-                s->seen_cap = ncap;
             }
-            uint32_t smask = s->seen_cap - 1;
-            uint32_t at = (docid * 2654435761u) & smask;
-            while (s->seen[at].gen == s->seen_gen &&
-                   s->seen[at].docid != docid)
-                at = (at + 1) & smask;
-            seen_entry_t *e = &s->seen[at];
-            if (e->gen != s->seen_gen) {
-                e->gen = s->seen_gen;
-                e->docid = docid;
-                e->mask = 0;
-                e->score = 0.0;
-                e->counted = 0;
-                seen_count++;
-            }
-            e->mask |= (1ULL << ci);
-            e->score += bm25_with_k(c->idf, tf,
-                                    bm25_k(r->doc_lens ? r->doc_lens[docid] : 1,
-                                           avg_len));
-            if (e->mask == all_mask && !e->counted) {
-                e->counted = 1;
+            if (cursor_decode(r, c) != 0)
+                break;
+            for (uint32_t i = 0; i < c->n; i++) {
+                uint32_t docid = c->docs[i];
+                if (reader_is_deleted(r, docid))
+                    continue;
                 s->metrics.docs_scored++;
+                uint32_t dlen = r->doc_lens
+                                    ? r->doc_lens[docid]
+                                    : px_get_u32le(r->base + docs_sec->offset +
+                                                   (uint64_t)docid * PX_DOC_ENTRY + 8);
+                double sc = bm25_score(c->idf, c->tfs[i], dlen, avg_len);
                 pidx_hit hit;
                 hit.docid = docid;
-                hit.score = (float)e->score;
-                if (topk_offer(s, &n_hits, k, hit) != 0)
-                    return PIDX_ERR_NOMEM;
+                hit.score = (float)sc;
+                if (n_hits < k) {
+                    s->hits[n_hits++] = hit;
+                } else {
+                    uint32_t worst_i = 0;
+                    for (uint32_t x = 1; x < n_hits; x++)
+                        if (hit_worse(&s->hits[x], &s->hits[worst_i]))
+                            worst_i = x;
+                    if (hit_worse(&s->hits[worst_i], &hit))
+                        s->hits[worst_i] = hit;
+                }
                 if (n_hits >= k) {
                     pidx_hit worst = s->hits[0];
                     for (uint32_t x = 1; x < n_hits; x++)
@@ -2064,47 +2054,309 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
                     theta = (double)worst.score;
                 }
             }
+            cursor_advance_block(r, c);
         }
-        if (!progress)
-            break;
-        if (n_hits >= k) {
-            /* Stop only when BOTH unseen docs (bound: sum of head
-             * block maxima) and partially-seen docs (bound: partial
-             * score + sum of head bounds for unread terms) cannot
-             * reach theta. The partial check is essential: a doc
-             * already read from some lists carries a partial score
-             * the plain threshold does not account for. */
-            double head_bound[PX_MAX_QUERY_TERMS];
-            double threshold = 0.0;
+        for (uint32_t i = 1; i < n_hits; i++) {
+            pidx_hit key = s->hits[i];
+            uint32_t j = i;
+            while (j > 0 && hit_worse(&s->hits[j - 1], &key)) {
+                s->hits[j] = s->hits[j - 1];
+                j--;
+            }
+            s->hits[j] = key;
+        }
+        memcpy(out, s->hits, n_hits * sizeof *out);
+        *n_out = n_hits;
+        return PIDX_OK;
+    }
+
+    for (;;) {
+        /* Header-first candidate: for undecoded blocks first_doc is
+         * the exact next docid, so the minimum lower bound is the
+         * exact next candidate — no block decode needed to find it. */
+        uint32_t cand = UINT32_MAX;
+        int any_active = 0;
+        int any_inactive = 0;
+        uint32_t victim_lb = UINT32_MAX;
+        for (uint32_t ci = 0; ci < s->n_cursors; ci++) {
+            cursor_t *c = &s->cursors[ci];
+            if (!c->active) {
+                any_inactive = 1;
+                continue;
+            }
+            any_active = 1;
+            uint32_t d = (c->decoded && c->pos < c->n) ? c->docs[c->pos]
+                                                       : c->first_doc;
+            if (d < cand) {
+                cand = d;
+                victim_lb = ci;
+            }
+        }
+        if (!any_active || cand == UINT32_MAX || any_inactive)
+            break; /* AND impossible once any term exhausts */
+
+        uint32_t cand_len;
+        if (r->doc_lens) {
+            cand_len = r->doc_lens[cand];
+        } else if (cand == last_cand_len_doc) {
+            cand_len = last_cand_len;
+        } else {
+            const px_section_t *docs_sec = reader_section(r, "DOCS");
+            const uint8_t *ent =
+                r->base + docs_sec->offset + (uint64_t)cand * PX_DOC_ENTRY;
+            cand_len = px_get_u32le(ent + 8);
+            last_cand_len_doc = cand;
+            last_cand_len = cand_len;
+        }
+        int cand_deleted = 0;
+        if (r->dele) {
+            uint64_t db = cand >> 3;
+            cand_deleted = db < r->dele_len &&
+                           ((r->dele[db] >> (cand & 7)) & 1u);
+        }
+        if (cand_deleted) {
             for (uint32_t ci = 0; ci < s->n_cursors; ci++) {
                 cursor_t *c = &s->cursors[ci];
-                head_bound[ci] =
-                    c->active ? c->idf * (double)c->block_max_norm : 0.0;
-                threshold += head_bound[ci];
+                if (c->active && cursor_cur_doc(r, c) == cand)
+                    cursor_advance_posting(r, c);
             }
-            /* Partial-potential scan is O(seen_cap): run it at most
-             * every 256 rounds (stopping later is always safe). */
-            if (threshold < theta && (ta_rounds & 0xFF) == 0) {
-                int can_stop = 1;
-                for (uint32_t si = 0; si < s->seen_cap && can_stop; si++) {
-                    seen_entry_t *e = &s->seen[si];
-                    if (e->gen != s->seen_gen || e->mask == all_mask)
-                        continue;
-                    double potential = e->score;
-                    for (uint32_t ci = 0; ci < s->n_cursors; ci++)
-                        if (!(e->mask & (1ULL << ci)))
-                            potential += head_bound[ci];
-                    if (potential >= theta)
-                        can_stop = 0;
+            continue;
+        }
+
+        /* suffix-max early exit (lazily built per term): no remaining
+         * doc in any term can beat theta — terminate undecoded.
+         * Gated on block-state/hit-count change (bounds only shrink
+         * as blocks advance; theta only grows with new hits). */
+        int suffix_check = 0;
+        if (n_hits >= k) {
+            uint64_t blk_sig = s->blk_total;
+            suffix_check = (blk_sig != last_suffix_sig ||
+                            n_hits != last_suffix_hits);
+            if (suffix_check) {
+                last_suffix_sig = blk_sig;
+                last_suffix_hits = n_hits;
+            }
+        }
+        if (n_hits >= k && suffix_check) {
+            double ub_rem = 0.0;
+            int suffix_ok = 1;
+            for (uint32_t ci = 0; ci < s->n_cursors; ci++) {
+                cursor_t *c = &s->cursors[ci];
+                if (!c->active)
+                    continue;
+                if (!c->suf_cache) {
+                    term_meta_t m;
+                    m.df = 0;
+                    m.post_off = c->meta_post_off;
+                    m.post_len = c->meta_post_len;
+                    m.ordinal = c->ordinal;
+                    c->suf_cache = reader_term_suffix(r, c->ordinal, &m,
+                                                      &c->suf_nb, &s->metrics);
+                    if (!c->suf_cache) {
+                        suffix_ok = 0;
+                        break;
+                    }
                 }
-                if (can_stop)
+                if (c->blk_idx >= c->suf_nb) {
+                    suffix_ok = 0;
                     break;
+                }
+                ub_rem += c->idf * (double)c->suf_cache[c->blk_idx];
+            }
+            if (suffix_ok && ub_rem <= theta)
+                break;
+        }
+
+        /* WAND pivot (classic form): order cursors by current doc;
+         * per-term bound = suffix-max score from its current block
+         * onward (valid for every remaining doc of that term, unlike
+         * range bounds which grow with the evaluated doc — the
+         * prefix argument needs doc-independent bounds). First
+         * prefix whose bound sum exceeds theta pivots at its term's
+         * doc P: every doc < P is absent from pivot-and-later terms
+         * (their current docs are >= P), so its score is at most the
+         * pre-pivot prefix sum (<= theta) — seek pre-pivot cursors
+         * straight to P. If no prefix exceeds theta, stop. */
+        if (n_hits >= k && victim_lb != UINT32_MAX) {
+            uint32_t ord[PX_MAX_QUERY_TERMS];
+            uint32_t lbs[PX_MAX_QUERY_TERMS];
+            uint32_t nord = 0;
+            for (uint32_t ci = 0; ci < s->n_cursors; ci++) {
+                cursor_t *c = &s->cursors[ci];
+                if (!c->active)
+                    continue;
+                ord[nord] = ci;
+                lbs[nord] = (c->decoded && c->pos < c->n) ? c->docs[c->pos]
+                                                           : c->first_doc;
+                nord++;
+            }
+            for (uint32_t a = 1; a < nord; a++) {
+                uint32_t key_o = ord[a], key_l = lbs[a];
+                uint32_t b = a;
+                while (b > 0 && lbs[b - 1] > key_l) {
+                    ord[b] = ord[b - 1];
+                    lbs[b] = lbs[b - 1];
+                    b--;
+                }
+                ord[b] = key_o;
+                lbs[b] = key_l;
+            }
+            int pivot = -1;
+            double prefix_ub = 0.0;
+            int bounds_ok = 1;
+            for (uint32_t j = 0; j < nord; j++) {
+                cursor_t *c = &s->cursors[ord[j]];
+                if (!c->suf_cache) {
+                    term_meta_t m;
+                    m.df = 0;
+                    m.post_off = c->meta_post_off;
+                    m.post_len = c->meta_post_len;
+                    m.ordinal = c->ordinal;
+                    c->suf_cache = reader_term_suffix(r, c->ordinal, &m,
+                                                      &c->suf_nb, &s->metrics);
+                    if (!c->suf_cache) {
+                        bounds_ok = 0;
+                        break;
+                    }
+                }
+                if (c->blk_idx >= c->suf_nb) {
+                    bounds_ok = 0;
+                    break;
+                }
+                prefix_ub += c->idf * (double)c->suf_cache[c->blk_idx];
+                if (prefix_ub > theta) {
+                    pivot = (int)j;
+                    break;
+                }
+            }
+            if (bounds_ok && pivot < 0)
+                break; /* no remaining doc can beat theta */
+            if (bounds_ok && pivot > 0) {
+                uint32_t pdoc = lbs[pivot];
+                int advanced = 0;
+                for (int j = 0; j < pivot; j++) {
+                    cursor_t *c = &s->cursors[ord[j]];
+                    uint32_t before_off = c->block_off;
+                    cursor_seek_to(r, c, pdoc);
+                    if (c->block_off != before_off)
+                        advanced = 1;
+                }
+                if (advanced)
+                    continue;
+                /* no block movement: fall through to exact scoring */
+            }
+        }
+
+        /* block-max pruning: if the upper bound cannot beat theta,
+         * skip the whole current block of the weakest covering cursor */
+        int pruned = 0;
+        if (n_hits >= k) {
+            double ub = 0.0;
+            double contribs[PX_MAX_QUERY_TERMS];
+            for (uint32_t ci = 0; ci < s->n_cursors; ci++) {
+                contribs[ci] = cursor_ub(r, &s->cursors[ci], cand, cand_len,
+                                         avg_len);
+                ub += contribs[ci];
+            }
+            if (ub <= theta) {
+                uint32_t victim = UINT32_MAX;
+                double worst = 0.0;
+                for (uint32_t ci = 0; ci < s->n_cursors; ci++) {
+                    cursor_t *c = &s->cursors[ci];
+                    if (!c->active)
+                        continue;
+                    if (cursor_cur_doc(r, c) == cand &&
+                        (victim == UINT32_MAX || contribs[ci] < worst)) {
+                        victim = ci;
+                        worst = contribs[ci];
+                    }
+                }
+                if (victim != UINT32_MAX) {
+                    s->metrics.blocks_skipped++;
+                    cursor_advance_block(r, &s->cursors[victim]);
+                    pruned = 1;
+                }
+            }
+        }
+        if (pruned)
+            continue;
+
+        /* Fused scoring+advance pass: seek each cursor to cand,
+         * score and advance the matching ones in the same pass.
+         * Unmatched cursors stay put (their doc is > cand); matched
+         * ones move past cand, guaranteeing progress. */
+        double score = 0.0;
+        double cand_k = bm25_k(cand_len, avg_len);
+        int all = 1;
+        for (uint32_t ci = 0; ci < s->n_cursors; ci++) {
+            cursor_t *c = &s->cursors[ci];
+            if (!c->active) {
+                all = 0;
+                continue;
+            }
+            if (!(c->decoded && c->pos < c->n && c->docs[c->pos] == cand))
+                cursor_seek_to(r, c, cand);
+            /* seek guarantees decoded when active */
+            if (!c->active || !c->decoded || c->docs[c->pos] != cand) {
+                all = 0;
+                continue;
+            }
+            score += bm25_with_k(c->idf, c->tfs[c->pos], cand_k);
+            cursor_advance_posting(r, c);
+        }
+        if (all) {
+            s->metrics.docs_scored++;
+            pidx_hit hit;
+            hit.docid = cand;
+            hit.score = (float)score;
+            int inserted = 0;
+            if (n_hits >= k && (double)hit.score <= theta) {
+                /* cannot displace the current worst (ties lose by
+                 * ascending docid traversal): skip the heap scan */
+            } else if (n_hits < k) {
+                s->hits[n_hits++] = hit;
+                inserted = 1;
+            } else {
+                /* replace the worst current hit if this one is better */
+                uint32_t worst_i = 0;
+                for (uint32_t x = 1; x < n_hits; x++)
+                    if (hit_worse(&s->hits[x], &s->hits[worst_i]))
+                        worst_i = x;
+                if (hit_worse(&s->hits[worst_i], &hit)) {
+                    s->hits[worst_i] = hit;
+                    inserted = 1;
+                }
+            }
+            if (inserted && n_hits >= k) {
+                /* theta = worst hit score; pruning with <= is safe
+                 * because candidates are visited in ascending docid
+                 * order, so a tied later candidate would lose the
+                 * docid tiebreak anyway. */
+                pidx_hit worst;
+                worst = s->hits[0];
+                for (uint32_t x = 1; x < n_hits; x++)
+                    if (hit_worse(&s->hits[x], &worst))
+                        worst = s->hits[x];
+                theta = (double)worst.score;
             }
         }
     }
-    topk_sort(s, n_hits);
+
+    /* sort hits: score desc, docid asc (insertion sort, k is small) */
+    for (uint32_t i = 1; i < n_hits; i++) {
+        pidx_hit key = s->hits[i];
+        uint32_t j = i;
+        while (j > 0 && hit_worse(&s->hits[j - 1], &key)) {
+            s->hits[j] = s->hits[j - 1];
+            j--;
+        }
+        s->hits[j] = key;
+    }
+    /* hit_worse(a,b) means a ranks strictly below b; the insertion above
+     * moves elements greater-than key rightwards, yielding best-first. */
     memcpy(out, s->hits, n_hits * sizeof *out);
     *n_out = n_hits;
+    (void)hits_push_min;
     return PIDX_OK;
 }
 
@@ -2516,16 +2768,13 @@ typedef struct {
     int err;
     const uint8_t *deleted_bits; /* global tombstone bitmap or NULL */
     uint64_t deleted_bytes;
-    /* per-term staging (all postings of the current term, docid
-     * order); blocks are chopped + impact-sorted at term end */
-    uint32_t *docs;
-    uint32_t *tfs;
-    uint32_t *line_off;
-    uint32_t *line_n;
-    size_t stage_cap; /* in postings */
-    uint32_t *lines;
+    /* current output block accumulator */
+    uint32_t docs[PX_POST_BLOCK];
+    uint32_t tfs[PX_POST_BLOCK];
+    uint32_t line_off[PX_POST_BLOCK];
+    uint32_t line_n[PX_POST_BLOCK];
+    uint32_t *lines; /* PX_POST_BLOCK*PX_MAX_POS */
     uint32_t *seqs;
-    size_t occ_cap; /* in occurrences */
     uint32_t n_lines_total;
     uint32_t n;
 } merge_ctx_t;
@@ -2539,115 +2788,72 @@ static int ctx_is_deleted(const merge_ctx_t *ctx, uint32_t docid) {
     return (ctx->deleted_bits[bi] >> (docid % 8)) & 1u;
 }
 
-typedef struct {
-    uint32_t start, count;
-    float norm;
-} mblkdesc_t;
-
-static int mblkdesc_cmp(const void *a, const void *b) {
-    const mblkdesc_t *x = (const mblkdesc_t *)a;
-    const mblkdesc_t *y = (const mblkdesc_t *)b;
-    if (x->norm != y->norm)
-        return x->norm > y->norm ? -1 : 1;
-    uint32_t fx = 0, fy = 0;
-    (void)fx;
-    (void)fy;
-    return x->start < y->start ? -1 : (x->start > y->start ? 1 : 0);
-}
-
-/* Write the staged postings of one term as impact-ordered blocks:
- * chop docid-ordered staging into 128-blocks, sort blocks by
- * descending max tf-norm, encode each (docids ascending inside). */
-static int merge_write_term(merge_ctx_t *ctx) {
+static int merge_flush_block(merge_ctx_t *ctx) {
     if (ctx->n == 0 || ctx->err)
         return ctx->err ? -1 : 0;
-    uint32_t nb = (ctx->n + PX_POST_BLOCK - 1) / PX_POST_BLOCK;
-    mblkdesc_t *descs =
-        (mblkdesc_t *)malloc((nb ? nb : 1) * sizeof *descs);
-    if (!descs) {
-        ctx->err = 1;
-        return -1;
+    float block_max_norm = 0.0f;
+    uint32_t block_max_tf = 0;
+    for (uint32_t i = 0; i < ctx->n; i++) {
+        double f = (double)ctx->tfs[i];
+        double dl = ctx->doc_lens[ctx->docs[i]]
+                        ? (double)ctx->doc_lens[ctx->docs[i]]
+                        : 1.0;
+        double av = ctx->avg_len > 0.0 ? ctx->avg_len : 1.0;
+        double norm = (f * 2.2) / (f + 1.2 * (0.25 + 0.75 * dl / av));
+        if ((float)norm > block_max_norm)
+            block_max_norm = (float)norm;
+        if (ctx->tfs[i] > block_max_tf)
+            block_max_tf = ctx->tfs[i];
     }
-    double av = ctx->avg_len > 0.0 ? ctx->avg_len : 1.0;
-    for (uint32_t bi = 0; bi < nb; bi++) {
-        uint32_t start = bi * PX_POST_BLOCK;
-        uint32_t cnt = ctx->n - start;
-        if (cnt > PX_POST_BLOCK)
-            cnt = PX_POST_BLOCK;
-        float mn = 0.0f;
-        for (uint32_t i = start; i < start + cnt; i++) {
-            double f = (double)ctx->tfs[i];
-            double dl = ctx->doc_lens[ctx->docs[i]]
-                            ? (double)ctx->doc_lens[ctx->docs[i]]
-                            : 1.0;
-            double norm = (f * 2.2) / (f + 1.2 * (0.25 + 0.75 * dl / av));
-            if ((float)norm > mn)
-                mn = (float)norm;
-        }
-        descs[bi].start = start;
-        descs[bi].count = cnt;
-        descs[bi].norm = mn;
-    }
-    qsort(descs, nb, sizeof *descs, mblkdesc_cmp);
-
-    for (uint32_t bi = 0; bi < nb && !ctx->err; bi++) {
-        uint32_t start = descs[bi].start;
-        uint32_t cnt = descs[bi].count;
-        float block_max_norm = descs[bi].norm;
-        uint32_t block_max_tf = 0;
-        for (uint32_t i = start; i < start + cnt; i++)
-            if (ctx->tfs[i] > block_max_tf)
-                block_max_tf = ctx->tfs[i];
-        px_buf_t block = {0};
-        px_buf_t occbuf = {0};
+    px_buf_t block = {0};
+    px_buf_t occbuf = {0};
+    {
         uint32_t gaps[PX_POST_BLOCK];
         uint32_t noccs[PX_POST_BLOCK];
-        for (uint32_t i = 1; i < cnt; i++)
-            gaps[i - 1] = ctx->docs[start + i] - ctx->docs[start + i - 1];
-        for (uint32_t i = 0; i < cnt; i++)
-            noccs[i] = ctx->line_n[start + i];
-        /* convert occ absolutes to per-posting deltas in place */
-        for (uint32_t i = start; i < start + cnt; i++) {
+        uint32_t *seqd = ctx->seqs;
+        uint32_t *lined = ctx->lines;
+        for (uint32_t i = 1; i < ctx->n; i++)
+            gaps[i - 1] = ctx->docs[i] - ctx->docs[i - 1];
+        for (uint32_t i = 0; i < ctx->n; i++)
+            noccs[i] = ctx->line_n[i];
+        /* accumulator holds absolute seq/line; convert in place to
+         * per-posting deltas (accumulator resets after flush). */
+        for (uint32_t i = 0; i < ctx->n; i++) {
             uint32_t prev_line = 0, prev_seq = 0;
             for (uint32_t li = 0; li < ctx->line_n[i]; li++) {
                 uint32_t idx = ctx->line_off[i] + li;
-                uint32_t seq = ctx->seqs[idx], line = ctx->lines[idx];
-                ctx->seqs[idx] = seq - prev_seq;
+                uint32_t seq = seqd[idx], line = lined[idx];
+                seqd[idx] = seq - prev_seq;
                 prev_seq = seq;
-                ctx->lines[idx] = line - prev_line;
+                lined[idx] = line - prev_line;
                 prev_line = line;
             }
         }
-        uint32_t occ_base = ctx->line_off[start];
-        uint32_t occ_total = 0;
-        for (uint32_t i = start; i < start + cnt; i++)
-            occ_total += ctx->line_n[i];
-        if (pack_for(gaps, cnt ? cnt - 1 : 0, &block) != 0 ||
-            pack_for(ctx->tfs + start, cnt, &block) != 0 ||
-            pack_for(noccs, cnt, &block) != 0 ||
-            pack_for(ctx->seqs + occ_base, occ_total, &occbuf) != 0 ||
-            pack_for(ctx->lines + occ_base, occ_total, &occbuf) != 0)
+        if (pack_for(gaps, ctx->n ? ctx->n - 1 : 0, &block) != 0 ||
+            pack_for(ctx->tfs, ctx->n, &block) != 0 ||
+            pack_for(noccs, ctx->n, &block) != 0 ||
+            pack_for(seqd, ctx->n_lines_total, &occbuf) != 0 ||
+            pack_for(lined, ctx->n_lines_total, &occbuf) != 0)
             ctx->err = 1;
-        if (!ctx->err) {
-            uint8_t hdr[PX_POST_HDR];
-            uint32_t norm_bits;
-            memcpy(&norm_bits, &block_max_norm, 4);
-            px_put_u32le(hdr + 0, block_max_tf);
-            px_put_u32le(hdr + 4, norm_bits);
-            px_put_u32le(hdr + 8, cnt);
-            px_put_u32le(hdr + 12, (uint32_t)block.len);
-            px_put_u32le(hdr + 16, (uint32_t)occbuf.len);
-            px_put_u32le(hdr + 20, ctx->docs[start]);
-            px_put_u32le(hdr + 24, ctx->docs[start + cnt - 1]);
-            if (px_writer_write(ctx->w, hdr, sizeof hdr) != 0 ||
-                px_writer_write(ctx->w, block.data, block.len) != 0 ||
-                px_writer_write(ctx->w, occbuf.data, occbuf.len) != 0)
-                ctx->err = 1;
-        }
-        px_buf_free(&block);
-        px_buf_free(&occbuf);
     }
-    free(descs);
+    if (!ctx->err) {
+        uint8_t hdr[PX_POST_HDR];
+        uint32_t norm_bits;
+        memcpy(&norm_bits, &block_max_norm, 4);
+        px_put_u32le(hdr + 0, block_max_tf);
+        px_put_u32le(hdr + 4, norm_bits);
+        px_put_u32le(hdr + 8, ctx->n);
+        px_put_u32le(hdr + 12, (uint32_t)block.len);
+        px_put_u32le(hdr + 16, (uint32_t)occbuf.len);
+        px_put_u32le(hdr + 20, ctx->docs[0]);
+        px_put_u32le(hdr + 24, ctx->docs[ctx->n - 1]);
+        if (px_writer_write(ctx->w, hdr, sizeof hdr) != 0 ||
+            px_writer_write(ctx->w, block.data, block.len) != 0 ||
+            px_writer_write(ctx->w, occbuf.data, occbuf.len) != 0)
+            ctx->err = 1;
+    }
+    px_buf_free(&block);
+    px_buf_free(&occbuf);
     ctx->n = 0;
     ctx->n_lines_total = 0;
     return ctx->err ? -1 : 0;
@@ -2658,36 +2864,8 @@ static int merge_add_posting(merge_ctx_t *ctx, uint32_t docid, uint32_t tf,
                              uint32_t n_lines) {
     if (ctx_is_deleted(ctx, docid))
         return 0; /* compacted away */
-    if (ctx->n == ctx->stage_cap) {
-        size_t ncap = ctx->stage_cap ? ctx->stage_cap * 2 : 1024;
-        uint32_t *nd = (uint32_t *)realloc(ctx->docs, ncap * sizeof(uint32_t));
-        uint32_t *nt = (uint32_t *)realloc(ctx->tfs, ncap * sizeof(uint32_t));
-        uint32_t *no = (uint32_t *)realloc(ctx->line_off, ncap * sizeof(uint32_t));
-        uint32_t *nn = (uint32_t *)realloc(ctx->line_n, ncap * sizeof(uint32_t));
-        if (!nd || !nt || !no || !nn) {
-            free(nd ? NULL : ctx->docs);
-            return -1;
-        }
-        /* note: realloc results assigned independently can desync on
-         * partial failure; sizes are small and failure aborts merge */
-        ctx->docs = nd;
-        ctx->tfs = nt;
-        ctx->line_off = no;
-        ctx->line_n = nn;
-        ctx->stage_cap = ncap;
-    }
-    if (ctx->n_lines_total + n_lines > ctx->occ_cap) {
-        size_t ncap = ctx->occ_cap ? ctx->occ_cap : 16384;
-        while (ncap < ctx->n_lines_total + n_lines)
-            ncap *= 2;
-        uint32_t *nl = (uint32_t *)realloc(ctx->lines, ncap * sizeof(uint32_t));
-        uint32_t *ns = (uint32_t *)realloc(ctx->seqs, ncap * sizeof(uint32_t));
-        if (!nl || !ns)
-            return -1;
-        ctx->lines = nl;
-        ctx->seqs = ns;
-        ctx->occ_cap = ncap;
-    }
+    if (ctx->n == PX_POST_BLOCK && merge_flush_block(ctx) != 0)
+        return -1;
     uint32_t i = ctx->n++;
     ctx->docs[i] = docid;
     ctx->tfs[i] = tf;
@@ -2852,9 +3030,12 @@ int pidx_merge2(const char *const *segment_paths, uint32_t n_segments,
     }
     ctx.doc_lens = doc_lens;
     ctx.avg_len = total_docs ? (double)total_tokens / (double)total_docs : 0.0;
-    ctx.lines = NULL;
-    ctx.seqs = NULL;
-    ctx.occ_cap = 0;
+    ctx.lines = (uint32_t *)malloc((size_t)PX_POST_BLOCK * PX_MAX_POS *
+                                   sizeof(uint32_t));
+    ctx.seqs = (uint32_t *)malloc((size_t)PX_POST_BLOCK * PX_MAX_POS *
+                                  sizeof(uint32_t));
+    if (!ctx.lines || !ctx.seqs)
+        goto done;
     /* global tombstone bitmap: segment DELE sections (rebased) union
      * the optional external tombstone file, in global docid space */
     {
@@ -2997,20 +3178,19 @@ int pidx_merge2(const char *const *segment_paths, uint32_t n_segments,
         mt->post_off = px_writer_tell(&w);
         ctx.n = 0;
         ctx.n_lines_total = 0;
-        (void)0;
         /* all segments carrying this term, in docid order */
         for (uint32_t oi = 0; oi < n_segments; oi++) {
             if (iters[oi].done)
                 continue;
             if (iters[oi].term_len == blen &&
                 memcmp(iters[oi].term, bterm, blen) == 0) {
+                mt->df += iters[oi].meta.df;
                 if (merge_feed_term(&ctx, iters[oi].r, &iters[oi].meta) != 0)
                     goto done;
                 term_iter_advance(&iters[oi]);
             }
         }
-        mt->df = ctx.n; /* live postings after tombstone compaction */
-        if (merge_write_term(&ctx) != 0)
+        if (merge_flush_block(&ctx) != 0)
             goto done;
         mt->post_len = px_writer_tell(&w) - mt->post_off;
     }
@@ -3084,10 +3264,6 @@ done:
     free((void *)ctx.deleted_bits);
     free(ctx.seqs);
     free(ctx.lines);
-    free(ctx.docs);
-    free(ctx.tfs);
-    free(ctx.line_off);
-    free(ctx.line_n);
     free(iters);
     free(mterms);
     free(doc_lens);
