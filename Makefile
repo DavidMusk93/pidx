@@ -1,6 +1,6 @@
 CC      ?= gcc
 CFLAGS  ?= -O3 -std=c11 -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 \
-           -Wall -Wextra -Wshadow -Wpedantic -Werror -fPIC
+           -Wall -Wextra -Wshadow -Wpedantic -Werror -fPIC -g
 INC     := -Iinclude -Isrc
 SRCS    := src/common.c src/pidx.c src/pgraph.c
 OBJS    := $(subst src/,build/,$(SRCS:.c=.o))
@@ -67,8 +67,8 @@ test-filc:
 	./build-filc/pidx-dst 1
 	./build-filc/pidx-dst 42
 
-build/pidx-compare: bench/compare/pidx_compare.c build/libpidx.a
-	$(CC) $(CFLAGS) $(INC) -DPIDX_GIT_REV=\"$(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)\" bench/compare/pidx_compare.c build/libpidx.a -lm -pthread -o $@
+build/pidx-compare: bench/compare/pidx_compare.c bench/prof/sampler.c build/libpidx.a
+	$(CC) $(CFLAGS) $(INC) -Ibench/prof -rdynamic -DPIDX_GIT_REV=\"$(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)\" bench/compare/pidx_compare.c bench/prof/sampler.c build/libpidx.a -lm -pthread -ldl -o $@
 
 compare: build/pidx-compare
 	python3 bench/compare/run_compare.py

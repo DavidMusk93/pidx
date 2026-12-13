@@ -12,6 +12,16 @@ use tantivy::schema::*;
 use tantivy::tokenizer::{TextAnalyzer, Token, TokenStream, Tokenizer};
 use tantivy::{doc, Index, IndexWriter};
 
+mod prof;
+
+struct Prof;
+impl Prof {
+    fn new() -> Self { Prof }
+    fn start(&self) { prof::start(997) }
+    fn stop(&self) { prof::stop() }
+    fn dump(&self, p: &str) { prof::dump(p) }
+}
+
 // ---------------------------------------------------------------- views
 
 fn is_tok_char(c: char) -> bool {
@@ -252,6 +262,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let build_s = t0.elapsed().as_secs_f64();
     let index_bytes = dir_size(&index_dir);
 
+    let prof = Prof::new();
     let reader = index.reader()?;
     let searcher = reader.searcher();
 
@@ -275,6 +286,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let rounds = 3usize;
     let iters = 200usize;
 
+    let prof_path = std::env::var("PIDX_PROF").ok();
+    if prof_path.is_some() {
+        prof.start();
+    }
     let mut qjson: Vec<String> = Vec::new();
     for q in &queries {
         let view_terms = query_views(q);
@@ -334,6 +349,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ));
     }
 
+    if let Some(p) = &prof_path {
+        prof.stop();
+        prof.dump(p);
+    }
     let distinct: HashSet<String> = files
         .iter()
         .filter_map(|f| fs::read_to_string(f).ok())

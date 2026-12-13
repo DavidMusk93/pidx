@@ -3,6 +3,7 @@
  * Usage: pidx_compare <corpus_dir> <out_json> */
 #define _POSIX_C_SOURCE 200809L
 #include "pidx.h"
+#include "sampler.h"
 
 #include <dirent.h>
 #include <math.h>
@@ -220,6 +221,7 @@ int main(int argc, char **argv) {
     }
     double open_median_us = median_of(open_times, 5);
 
+    const char *prof_path = getenv("PIDX_PROF");
     int err = 0;
     pidx_reader *r = pidx_open(index_path, 0, &err);
     if (!r)
@@ -287,6 +289,8 @@ int main(int argc, char **argv) {
     fprintf(out, "  \"terms\": %llu,\n", (unsigned long long)pidx_term_count(r));
     fprintf(out, "  \"queries\": [\n");
 
+    if (prof_path)
+        pxs_start(997); /* sample only the query phase */
     for (int qi = 0; qi < n_queries; qi++) {
         const char *q = queries[qi];
         if (getenv("PIDX_DEBUG_PHASES")) fprintf(stderr, "phase: query %s\n", q);
@@ -382,6 +386,10 @@ int main(int argc, char **argv) {
                (unsigned long long)tot_blocks_decoded,
                (unsigned long long)tot_docs_scored,
                __VERSION__, PIDX_GIT_REV);
+    }
+    if (prof_path) {
+        pxs_stop();
+        pxs_dump(prof_path);
     }
     free(pooled);
     free(lat);

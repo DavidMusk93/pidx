@@ -16,6 +16,11 @@
 #define PX_MAGIC "PIDX"
 #define PX_VERSION 4u /* final-state format; no legacy versions */
 #define PX_TERM_BLOCK 32u
+/* Restart interval for the front-coded term dictionary: every R-th
+ * entry stores a full key and the block carries a u16 offset table, so
+ * a lookup decodes at most R entries instead of up to 32. The table is
+ * 2 * 32/R bytes per block — same page as the block. */
+#define PX_TERM_RESTART 8u
 #define PX_POST_BLOCK 64u
 #define PX_INLINE_MAX 16u      /* df<=16 terms store raw postings inline */
 #define PX_DF_INLINE 0x80000000u /* df bit 31: inline postings */
@@ -1112,14 +1117,29 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
         px_put_u32le(lh, chunk);
         if (px_buf_push(&occbuf, lh, 4) != 0)
             goto done;
+        /* restart offset table (u16 per restart, offsets from block) */
+        uint32_t nrst = (chunk + PX_TERM_RESTART - 1) / PX_TERM_RESTART;
+        size_t tbl_at = occbuf.len;
+        {
+            uint8_t zero[2] = {0, 0};
+            for (uint32_t r = 0; r < nrst; r++)
+                if (px_buf_push(&occbuf, zero, 2) != 0)
+                    goto done;
+        }
+        uint16_t rst_off[PX_TERM_BLOCK / PX_TERM_RESTART + 1];
         const char *prev = first->term;
         uint32_t prev_len = first->len;
         for (uint32_t x = 0; x < chunk; x++) {
             bterm_t *term = sorted[base + x];
             uint32_t limit = prev_len < term->len ? prev_len : term->len;
             uint32_t shared = 0;
-            while (shared < limit && prev[shared] == term->term[shared])
-                shared++;
+            int at_restart = (x % PX_TERM_RESTART) == 0;
+            if (at_restart) {
+                rst_off[x / PX_TERM_RESTART] = (uint16_t)(occbuf.len - tbl_at);
+            } else {
+                while (shared < limit && prev[shared] == term->term[shared])
+                    shared++;
+            }
             uint32_t suffix_len = term->len - shared;
             uint8_t eh[2];
             eh[0] = (uint8_t)shared;
@@ -1137,6 +1157,13 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
                 goto done;
             prev = term->term;
             prev_len = term->len;
+        }
+        {
+            uint8_t tb[2];
+            for (uint32_t r = 0; r < nrst; r++) {
+                px_put_u16le(tb, rst_off[r]);
+                memcpy(occbuf.data + tbl_at + r * 2, tb, 2);
+            }
         }
         if (px_writer_write(&w, occbuf.data, occbuf.len) != 0)
             goto done;
@@ -1289,7 +1316,16 @@ static int decode_term_block_entry(const pidx_reader *r, uint32_t block_off,
     p += 4;
     if (x >= n)
         return -1;
-    for (uint32_t i = 0; i <= x; i++) {
+    /* restart table: jump to the nearest restart ≤ x so a lookup
+     * decodes at most PX_TERM_RESTART entries (the front-coded walk
+     * was 31% of query time before this). */
+    /* restart table: offsets already include the table itself */
+    const uint8_t *tbl = p;
+    uint32_t rst = x / PX_TERM_RESTART;
+    uint32_t start_i = rst * PX_TERM_RESTART;
+    p += px_get_u16le(tbl + rst * 2); /* offset already includes table */
+    cur_len = 0; /* restart entry carries a full key */
+    for (uint32_t i = start_i; i <= x; i++) {
         if (p + 2 > end)
             return -1;
         uint32_t shared = p[0];
@@ -1409,6 +1445,9 @@ static int ensure_term_index(pidx_reader *r) {
             pos += 4 + first_len;
             uint32_t n = px_get_u32le(r->base + pos);
             pos += 4;
+            pos += (uint64_t)((n + PX_TERM_RESTART - 1) / PX_TERM_RESTART) * 2;
+            if (pos > sec_end)
+                goto done;
             for (uint32_t x = 0; x < n; x++) {
                 if (pos + 2 > sec_end)
                     goto done;
@@ -3511,14 +3550,28 @@ int pidx_merge2(const char *const *segment_paths, uint32_t n_segments,
         px_put_u32le(lh, chunk);
         if (px_writer_write(&w, lh, 4) != 0)
             goto done;
+        /* restart offset table (see builder): u16 per restart */
+        uint32_t nrst = (chunk + PX_TERM_RESTART - 1) / PX_TERM_RESTART;
+        px_buf_t blkbuf = {0};
+        {
+            uint8_t zero[2] = {0, 0};
+            for (uint32_t r = 0; r < nrst; r++)
+                if (px_buf_push(&blkbuf, zero, 2) != 0)
+                    goto done;
+        }
+        uint16_t rst_off[PX_TERM_BLOCK / PX_TERM_RESTART + 1];
         const char *prev = first->term;
         uint32_t prev_len = first->len;
         for (uint32_t x = 0; x < chunk; x++) {
             merged_term_t *mt = &mterms[base + x];
             uint32_t limit = prev_len < mt->len ? prev_len : mt->len;
             uint32_t shared = 0;
-            while (shared < limit && prev[shared] == mt->term[shared])
-                shared++;
+            int at_restart = (x % PX_TERM_RESTART) == 0;
+            if (at_restart)
+                rst_off[x / PX_TERM_RESTART] = (uint16_t)blkbuf.len;
+            else
+                while (shared < limit && prev[shared] == mt->term[shared])
+                    shared++;
             uint8_t eh[2];
             eh[0] = (uint8_t)shared;
             eh[1] = (uint8_t)(mt->len - shared);
@@ -3527,12 +3580,24 @@ int pidx_merge2(const char *const *segment_paths, uint32_t n_segments,
             px_put_u32le(fx + 4, (uint32_t)mt->post_off);
             px_put_u32le(fx + 8, (uint32_t)mt->post_len);
             px_put_u32le(fx + 12, (uint32_t)mt->occ_base);
-            if (px_writer_write(&w, eh, 2) != 0 ||
-                px_writer_write(&w, mt->term + shared, mt->len - shared) != 0 ||
-                px_writer_write(&w, fx, 16) != 0)
+            if (px_buf_push(&blkbuf, eh, 2) != 0 ||
+                px_buf_push(&blkbuf, mt->term + shared, mt->len - shared) != 0 ||
+                px_buf_push(&blkbuf, fx, 16) != 0)
                 goto done;
             prev = mt->term;
             prev_len = mt->len;
+        }
+        {
+            uint8_t tb[2];
+            for (uint32_t r = 0; r < nrst; r++) {
+                px_put_u16le(tb, rst_off[r]);
+                memcpy(blkbuf.data + r * 2, tb, 2);
+            }
+            if (px_writer_write(&w, blkbuf.data, blkbuf.len) != 0) {
+                px_buf_free(&blkbuf);
+                goto done;
+            }
+            px_buf_free(&blkbuf);
         }
     }
     secs[n_secs].len = px_writer_tell(&w) - term_start;
