@@ -44,9 +44,27 @@ static char px_lower(char c) {
     return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
 }
 
+static const uint8_t px_tokc[256] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0,
+    0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1,
+    0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+};
+
 static int px_is_token_char(unsigned char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-           (c >= '0' && c <= '9') || c == '_' || c >= 0x80u;
+    return px_tokc[c];
 }
 
 /* PForDelta bitpacking for one u32 stream:
@@ -1001,13 +1019,14 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
         if (chunk > PX_TERM_BLOCK)
             chunk = PX_TERM_BLOCK;
         bterm_t *first = sorted[base];
+        occbuf.len = 0;
         uint8_t lh[4];
         px_put_u32le(lh, first->len);
-        if (px_writer_write(&w, lh, 4) != 0 ||
-            px_writer_write(&w, first->term, first->len) != 0)
+        if (px_buf_push(&occbuf, lh, 4) != 0 ||
+            px_buf_push(&occbuf, first->term, first->len) != 0)
             goto done;
         px_put_u32le(lh, chunk);
-        if (px_writer_write(&w, lh, 4) != 0)
+        if (px_buf_push(&occbuf, lh, 4) != 0)
             goto done;
         const char *prev = first->term;
         uint32_t prev_len = first->len;
@@ -1025,13 +1044,15 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
             px_put_u32le(fx + 0, term->n_posts);
             px_put_u32le(fx + 4, (uint32_t)post_off[base + x]);
             px_put_u32le(fx + 8, (uint32_t)post_len[base + x]);
-            if (px_writer_write(&w, eh, 2) != 0 ||
-                px_writer_write(&w, term->term + shared, suffix_len) != 0 ||
-                px_writer_write(&w, fx, 12) != 0)
+            if (px_buf_push(&occbuf, eh, 2) != 0 ||
+                px_buf_push(&occbuf, term->term + shared, suffix_len) != 0 ||
+                px_buf_push(&occbuf, fx, 12) != 0)
                 goto done;
             prev = term->term;
             prev_len = term->len;
         }
+        if (px_writer_write(&w, occbuf.data, occbuf.len) != 0)
+            goto done;
     }
     secs[n_secs].len = px_writer_tell(&w) - term_start;
     n_secs++;
@@ -2198,7 +2219,8 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
             cursor_t *c = &s->cursors[ci];
             if (c->active)
                 cursor_seek_to(r, c, cand);
-            if (!c->active || cursor_cur_doc(r, c) != cand) {
+            /* seek guarantees decoded when active */
+            if (!c->active || !c->decoded || c->docs[c->pos] != cand) {
                 all = 0;
                 break;
             }
@@ -2209,21 +2231,25 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
             pidx_hit hit;
             hit.docid = cand;
             hit.score = (float)score;
+            int inserted = 0;
             if (n_hits >= k && (double)hit.score <= theta) {
                 /* cannot displace the current worst (ties lose by
                  * ascending docid traversal): skip the heap scan */
             } else if (n_hits < k) {
                 s->hits[n_hits++] = hit;
+                inserted = 1;
             } else {
                 /* replace the worst current hit if this one is better */
                 uint32_t worst_i = 0;
                 for (uint32_t x = 1; x < n_hits; x++)
                     if (hit_worse(&s->hits[x], &s->hits[worst_i]))
                         worst_i = x;
-                if (hit_worse(&s->hits[worst_i], &hit))
+                if (hit_worse(&s->hits[worst_i], &hit)) {
                     s->hits[worst_i] = hit;
+                    inserted = 1;
+                }
             }
-            if (n_hits >= k) {
+            if (inserted && n_hits >= k) {
                 /* theta = worst hit score; pruning with <= is safe
                  * because candidates are visited in ascending docid
                  * order, so a tied later candidate would lose the
