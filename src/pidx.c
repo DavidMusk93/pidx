@@ -480,6 +480,60 @@ static int emit_token_views(pidx_builder *b, px_buf_t *lower, tok_t **arr,
                             uint32_t *n, uint32_t *cap, const char *raw,
                             size_t len, uint32_t line, uint32_t seq) {
     int rc;
+    if (len <= PX_TERM_MAX) {
+        /* Fast path: lowercase the raw token once; every view is a
+         * slice of that copy (parts/segs share offsets). */
+        size_t base_off = lower->len;
+        char tmp[PX_TERM_MAX];
+        for (size_t i = 0; i < len; i++)
+            tmp[i] = px_lower(raw[i]);
+        if (px_buf_push(lower, tmp, len) != 0)
+            return PIDX_ERR_NOMEM;
+        if (!(b->flags & PIDX_BUILD_NO_FULL)) {
+            rc = tok_push(arr, n, cap, (uint32_t)base_off, (uint32_t)len,
+                          line, seq);
+            if (rc != PIDX_OK)
+                return rc;
+        }
+        size_t i2 = 0;
+        int first2 = 1;
+        while (i2 <= len) {
+            size_t j = i2;
+            while (j < len && raw[j] != '_')
+                j++;
+            size_t plen = j - i2;
+            int whole = first2 && j == len;
+            if (plen > 0 && !(b->flags & PIDX_BUILD_NO_SNAKE)) {
+                if (!whole || (b->flags & PIDX_BUILD_NO_FULL)) {
+                    rc = tok_push(arr, n, cap, (uint32_t)(base_off + i2),
+                                  (uint32_t)plen, line, seq);
+                    if (rc != PIDX_OK)
+                        return rc;
+                }
+            }
+            if (!(b->flags & PIDX_BUILD_NO_CAMEL)) {
+                size_t starts[PX_TERM_MAX + 1];
+                uint32_t nseg = camel_starts(raw + i2, plen, starts);
+                if (nseg > 1) {
+                    for (uint32_t k = 0; k < nseg; k++) {
+                        size_t seg_start = starts[k];
+                        size_t seg_end = (k + 1 < nseg) ? starts[k + 1] : plen;
+                        rc = tok_push(arr, n, cap,
+                                      (uint32_t)(base_off + i2 + seg_start),
+                                      (uint32_t)(seg_end - seg_start), line,
+                                      seq);
+                        if (rc != PIDX_OK)
+                            return rc;
+                    }
+                }
+            }
+            first2 = 0;
+            if (j >= len)
+                break;
+            i2 = j + 1;
+        }
+        return PIDX_OK;
+    }
     if (!(b->flags & PIDX_BUILD_NO_FULL)) {
         rc = emit_view(lower, arr, n, cap, raw, len, line, seq);
         if (rc != PIDX_OK)
@@ -1916,6 +1970,8 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
     uint32_t last_range_victim = UINT32_MAX;
     uint32_t last_range_blk = UINT32_MAX;
     uint32_t last_range_hits = UINT32_MAX;
+    uint32_t last_cand_len_doc = UINT32_MAX;
+    uint32_t last_cand_len = 0;
 
     /* Single-term fast path: header-only block skipping. The block
      * bound (idf * block_max_norm) is a true per-block score upper
@@ -1999,14 +2055,24 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
         if (!any_active || cand == UINT32_MAX)
             break;
 
-        uint32_t cand_len = 0;
-        {
+        uint32_t cand_len;
+        if (cand == last_cand_len_doc) {
+            cand_len = last_cand_len;
+        } else {
             const px_section_t *docs_sec = reader_section(r, "DOCS");
             const uint8_t *ent =
                 r->base + docs_sec->offset + (uint64_t)cand * PX_DOC_ENTRY;
             cand_len = px_get_u32le(ent + 8);
+            last_cand_len_doc = cand;
+            last_cand_len = cand_len;
         }
-        if (reader_is_deleted(r, cand)) {
+        int cand_deleted = 0;
+        if (r->dele) {
+            uint64_t db = cand >> 3;
+            cand_deleted = db < r->dele_len &&
+                           ((r->dele[db] >> (cand & 7)) & 1u);
+        }
+        if (cand_deleted) {
             for (uint32_t ci = 0; ci < s->n_cursors; ci++) {
                 cursor_t *c = &s->cursors[ci];
                 if (c->active && cursor_cur_doc(r, c) == cand)
@@ -2019,14 +2085,19 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
          * doc in any term can beat theta — terminate undecoded.
          * Gated on block-state/hit-count change (bounds only shrink
          * as blocks advance; theta only grows with new hits). */
-        uint64_t blk_sig = 0;
-        for (uint32_t ci = 0; ci < s->n_cursors; ci++)
-            blk_sig += s->cursors[ci].blk_idx;
-        int suffix_check = (blk_sig != last_suffix_sig ||
+        int suffix_check = 0;
+        if (n_hits >= k) {
+            uint64_t blk_sig = 0;
+            for (uint32_t ci = 0; ci < s->n_cursors; ci++)
+                blk_sig += s->cursors[ci].blk_idx;
+            suffix_check = (blk_sig != last_suffix_sig ||
                             n_hits != last_suffix_hits);
+            if (suffix_check) {
+                last_suffix_sig = blk_sig;
+                last_suffix_hits = n_hits;
+            }
+        }
         if (n_hits >= k && suffix_check) {
-            last_suffix_sig = blk_sig;
-            last_suffix_hits = n_hits;
             double ub_rem = 0.0;
             int suffix_ok = 1;
             for (uint32_t ci = 0; ci < s->n_cursors; ci++) {
