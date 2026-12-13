@@ -61,11 +61,16 @@ static char *read_all(const char *path, size_t *len_out) {
 #define ROUNDS 3
 #define ITERS 200
 
+#ifndef PIDX_GIT_REV
+#define PIDX_GIT_REV "unknown"
+#endif
+
 int main(int argc, char **argv) {
     if (argc < 3) {
-        fprintf(stderr, "usage: pidx_compare <corpus_dir> <out_json>\n");
+        fprintf(stderr, "usage: pidx_compare <corpus_dir> <out_json> [--auto-bench]\n");
         return 2;
     }
+    int auto_bench = (argc > 3 && strcmp(argv[3], "--auto-bench") == 0);
     const char *dir = argv[1];
     const char *out_path = argv[2];
 
@@ -166,6 +171,14 @@ int main(int argc, char **argv) {
         }
     }
     double *lat = (double *)malloc(sizeof(double) * ITERS);
+    double *pooled = NULL;
+    size_t pooled_cap = 0, pooled_n = 0;
+    uint64_t digest = 1469598103934665603ULL;
+    uint64_t tot_blocks_skipped = 0, tot_blocks_decoded = 0, tot_docs_scored = 0;
+    if (auto_bench) {
+        pooled_cap = (size_t)ROUNDS * ITERS * (size_t)n_queries;
+        pooled = (double *)malloc(pooled_cap * sizeof(double));
+    }
 
     FILE *out = fopen(out_path, "w");
     if (!out)
@@ -192,6 +205,8 @@ int main(int argc, char **argv) {
                 double tq0 = now_us();
                 pidx_search(r, s, q, 10, hits, &n);
                 double tq1 = now_us();
+                if (auto_bench && pooled && pooled_n < pooled_cap)
+                    pooled[pooled_n++] = tq1 - tq0;
                 if (round == 0) {
                     lat[it] = tq1 - tq0;
                     if (it == 0) {
@@ -235,12 +250,37 @@ int main(int argc, char **argv) {
                 (unsigned long long)(m_sum[4] / (ROUNDS * ITERS)),
                 (unsigned long long)m_sum[5],
                 qi + 1 < n_queries ? "," : "");
+        tot_blocks_skipped += m_sum[1];
+        tot_blocks_decoded += m_sum[3];
+        tot_docs_scored += m_sum[4];
+        for (uint32_t h = 0; h < top10_n; h++) {
+            digest ^= (uint64_t)top10[h] + 0x9e3779b97f4a7c15ULL +
+                      (digest << 6) + (digest >> 2);
+        }
+        digest ^= 0xff00ULL + (uint64_t)top10_n;
     }
     fprintf(out, "  ]\n}\n");
     fclose(out);
     printf("pidx build=%.2fs bytes=%ld open=%.1fus -> %s\n", build_s, fsize,
            open_median_us, out_path);
 
+    if (auto_bench && pooled && pooled_n) {
+        qsort(pooled, pooled_n, sizeof(double), cmp_double);
+        uint64_t ops = (uint64_t)ROUNDS * ITERS * (uint64_t)n_queries;
+        printf("{\"schema_version\":1,\"operations\":%llu,\"errors\":0,\"result_digest\":\"%016llx\",\"latency_ms\":{\"p50\":%.4f,\"p95\":%.4f,\"p99\":%.4f,\"p999\":%.4f},\"metadata\":{\"build_seconds\":%.3f,\"index_bytes\":%ld,\"blocks_skipped\":%llu,\"blocks_decoded\":%llu,\"docs_scored\":%llu,\"compiler\":\"%s\",\"git_rev\":\"%s\"}}\n",
+               (unsigned long long)ops,
+               (unsigned long long)digest,
+               percentile(pooled, (int)pooled_n, 0.50) / 1000.0,
+               percentile(pooled, (int)pooled_n, 0.95) / 1000.0,
+               percentile(pooled, (int)pooled_n, 0.99) / 1000.0,
+               percentile(pooled, (int)pooled_n, 0.999) / 1000.0,
+               build_s, fsize,
+               (unsigned long long)tot_blocks_skipped,
+               (unsigned long long)tot_blocks_decoded,
+               (unsigned long long)tot_docs_scored,
+               __VERSION__, PIDX_GIT_REV);
+    }
+    free(pooled);
     free(lat);
     pidx_scratch_free(s);
     pidx_close(r);

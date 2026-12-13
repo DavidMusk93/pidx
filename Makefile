@@ -68,7 +68,7 @@ test-filc:
 	./build-filc/pidx-dst 42
 
 build/pidx-compare: bench/compare/pidx_compare.c build/libpidx.a
-	$(CC) $(CFLAGS) $(INC) bench/compare/pidx_compare.c build/libpidx.a -lm -pthread -o $@
+	$(CC) $(CFLAGS) $(INC) -DPIDX_GIT_REV=\"$(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)\" bench/compare/pidx_compare.c build/libpidx.a -lm -pthread -o $@
 
 compare: build/pidx-compare
 	python3 bench/compare/run_compare.py

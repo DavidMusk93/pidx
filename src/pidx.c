@@ -69,9 +69,7 @@ static int pack_for(const uint32_t *vals, uint32_t n, px_buf_t *out) {
             mx = vals[i];
     }
     uint32_t range = mx - mn;
-    uint8_t max_w = 0;
-    while ((range >> max_w) != 0)
-        max_w++;
+    uint8_t max_w = range ? (uint8_t)(32 - __builtin_clz(range)) : 0;
     /* Width selection by bit-length histogram: cost(w) = header +
      * packed bytes + 4 + exceptions*3 (estimated exception bytes:
      * idx-delta varint ~1-2B + value varint ~1-2B). Exact exception
@@ -81,9 +79,7 @@ static int pack_for(const uint32_t *vals, uint32_t n, px_buf_t *out) {
         uint32_t hist[33] = {0};
         for (uint32_t i = 0; i < n; i++) {
             uint32_t d = vals[i] - mn;
-            uint8_t bl = 0;
-            while ((d >> bl) != 0)
-                bl++;
+            uint8_t bl = d ? (uint8_t)(32 - __builtin_clz(d)) : 0;
             hist[bl]++;
         }
         uint64_t best_cost = UINT64_MAX;
@@ -210,6 +206,34 @@ static size_t unpack_for(const uint8_t *p, const uint8_t *end, uint32_t n,
             return 0;
         out[idx] = mn + (uint32_t)val;
         have_prev = 1;
+    }
+    return (size_t)(q - p);
+}
+
+/* Skip one FOR stream without decoding values (bounds-checked):
+ * header + packed bytes (from width) + exception list walk. */
+static size_t unpack_for_skip(const uint8_t *p, const uint8_t *end,
+                              uint32_t n) {
+    if (p + 5 > end)
+        return 0;
+    uint8_t width = p[4];
+    if (width > 32)
+        return 0;
+    const uint8_t *q = p + 5 + for_packed_len(n, width);
+    if (q + 4 > end)
+        return 0;
+    uint32_t n_exc = px_get_u32le(q);
+    q += 4;
+    for (uint32_t e = 0; e < n_exc; e++) {
+        uint64_t tmp = 0;
+        size_t used = px_varint_get(q, end, &tmp);
+        if (!used)
+            return 0;
+        q += used;
+        used = px_varint_get(q, end, &tmp);
+        if (!used)
+            return 0;
+        q += used;
     }
     return (size_t)(q - p);
 }
@@ -765,23 +789,9 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
             occbuf.len = 0;
             float block_max_norm = 0.0f;
             uint32_t block_max_tf = 0;
-            {
-                /* Block-max bound: max over the block of the BM25
-                 * tf-normalization (without idf). Query-time UB is
-                 * idf * block_max_norm, valid for every doc in the
-                 * block regardless of its length. */
-                double avgl = b->n_docs ? (double)b->total_tokens / (double)b->n_docs : 1.0;
-                for (uint32_t x = 0; x < chunk; x++) {
-                    bposting_t *post = &term->posts[p + x];
-                    double f = (double)post->tf;
-                    double dl = b->docs[post->docid - b->docid_base].token_len ? (double)b->docs[post->docid - b->docid_base].token_len : 1.0;
-                    double norm = (f * 2.2) / (f + 1.2 * (0.25 + 0.75 * dl / avgl));
-                    if ((float)norm > block_max_norm)
-                        block_max_norm = (float)norm;
-                    if (post->tf > block_max_tf)
-                        block_max_tf = post->tf;
-                }
-            }
+            /* Block-max bound computed in the single encoding pass
+             * below: max BM25 tf-normalization (without idf). */
+            double avgl = b->n_docs ? (double)b->total_tokens / (double)b->n_docs : 1.0;
             {
                 /* v4 FOR-bitpacked streams (see pack_for). */
                 uint32_t gaps[PX_POST_BLOCK];
@@ -796,6 +806,17 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
                     if (x > 0)
                         gaps[x - 1] = post->docid - prev_doc;
                     prev_doc = post->docid;
+                    {
+                        double f = (double)post->tf;
+                        double dl = b->docs[post->docid - b->docid_base].token_len
+                                        ? (double)b->docs[post->docid - b->docid_base].token_len
+                                        : 1.0;
+                        double norm = (f * 2.2) / (f + 1.2 * (0.25 + 0.75 * dl / avgl));
+                        if ((float)norm > block_max_norm)
+                            block_max_norm = (float)norm;
+                        if (post->tf > block_max_tf)
+                            block_max_tf = post->tf;
+                    }
                     tfs_arr[x] = post->tf;
                     noccs_arr[x] = post->n_lines;
                     uint32_t prev_line = 0, prev_seq = 0;
@@ -1547,9 +1568,10 @@ static int cursor_decode(const pidx_reader *r, cursor_t *c) {
     if (!used2)
         return -1;
     q += used2;
-    used = unpack_for(q, end, c->n, noccs);
+    used = unpack_for_skip(q, end, c->n);
     if (!used)
         return -1;
+    (void)noccs;
     if (c->n) {
         c->docs[0] = c->first_doc;
         for (uint32_t i = 1; i < c->n; i++)
@@ -1808,6 +1830,13 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
     }
     uint32_t n_hits = 0;
     double theta = -1.0;
+    /* attempt gates: suffix/range checks only re-run when the cursor
+     * block state or the hit count changed since the last attempt */
+    uint64_t last_suffix_sig = UINT64_MAX;
+    uint32_t last_suffix_hits = UINT32_MAX;
+    uint32_t last_range_victim = UINT32_MAX;
+    uint32_t last_range_blk = UINT32_MAX;
+    uint32_t last_range_hits = UINT32_MAX;
 
     /* Single-term fast path: header-only block skipping. The block
      * bound (idf * block_max_norm) is a true per-block score upper
@@ -1908,8 +1937,17 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
         }
 
         /* suffix-max early exit (lazily built per term): no remaining
-         * doc in any term can beat theta — terminate undecoded. */
-        if (n_hits >= k) {
+         * doc in any term can beat theta — terminate undecoded.
+         * Gated on block-state/hit-count change (bounds only shrink
+         * as blocks advance; theta only grows with new hits). */
+        uint64_t blk_sig = 0;
+        for (uint32_t ci = 0; ci < s->n_cursors; ci++)
+            blk_sig += s->cursors[ci].blk_idx;
+        int suffix_check = (blk_sig != last_suffix_sig ||
+                            n_hits != last_suffix_hits);
+        if (n_hits >= k && suffix_check) {
+            last_suffix_sig = blk_sig;
+            last_suffix_hits = n_hits;
             double ub_rem = 0.0;
             int suffix_ok = 1;
             for (uint32_t ci = 0; ci < s->n_cursors; ci++) {
@@ -1944,7 +1982,13 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
          * most idf_v*block_norm_v + sum of other terms' suffix maxima.
          * If that bound cannot beat theta, skip the block undecoded. */
         if (n_hits >= k && victim_lb != UINT32_MAX &&
-            !s->cursors[victim_lb].decoded) {
+            !s->cursors[victim_lb].decoded &&
+            (victim_lb != last_range_victim ||
+             s->cursors[victim_lb].blk_idx != last_range_blk ||
+             n_hits != last_range_hits)) {
+            last_range_victim = victim_lb;
+            last_range_blk = s->cursors[victim_lb].blk_idx;
+            last_range_hits = n_hits;
             cursor_t *vc = &s->cursors[victim_lb];
             double ub_range = vc->idf * (double)vc->block_max_norm;
             for (uint32_t ci = 0; ci < s->n_cursors; ci++) {
