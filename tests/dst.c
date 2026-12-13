@@ -799,6 +799,189 @@ static void test_modes_and_deletes(void) {
     remove(tomb);
 }
 
+/* ------------------------------------------- wide-df prune regime */
+
+/* The seeded corpora above top out at 400 docs, i.e. a saturated term
+ * spans a handful of 64-posting blocks, so block bounds and early exits
+ * barely fire. v0.20.0 shipped an early exit that only dropped real
+ * candidates once pruning actually ran at scale, and no small-corpus
+ * test could see it. This fixture therefore uses a shallow vocabulary,
+ * one term present in every doc, enough docs for many blocks per term,
+ * and deletes, so the pruning regime is exercised against an oracle. */
+#define WIDE_DOCS 8192
+#define WIDE_TERMS 8
+
+static uint32_t wide_tf[WIDE_DOCS][WIDE_TERMS];
+static uint32_t wide_len[WIDE_DOCS]; /* token count, views are 1:1 */
+static int wide_deleted[WIDE_DOCS];
+static char wide_text[8192];
+
+static int wide_cmp(const void *a, const void *b) {
+    const oscored_t *x = (const oscored_t *)a;
+    const oscored_t *y = (const oscored_t *)b;
+    if (x->score != y->score)
+        return x->score > y->score ? -1 : 1;
+    return x->docid < y->docid ? -1 : (x->docid > y->docid ? 1 : 0);
+}
+
+/* Exhaustive BM25 top-k over the fixture, in the same arithmetic order
+ * and at the same float precision as the library, so ordering (score
+ * desc, docid asc) is comparable without tolerance games. */
+static uint32_t wide_oracle(const uint32_t *terms, uint32_t n_terms, uint32_t k,
+                            oscored_t *out) {
+    double total = 0;
+    for (int d = 0; d < WIDE_DOCS; d++)
+        total += (double)wide_len[d];
+    double avg = WIDE_DOCS ? total / (double)WIDE_DOCS : 0.0;
+    double av = avg > 0.0 ? avg : 1.0;
+    oscored_t *scored = (oscored_t *)calloc(WIDE_DOCS, sizeof *scored);
+    if (!scored)
+        return 0;
+    uint32_t n_scored = 0;
+    for (int d = 0; d < WIDE_DOCS; d++) {
+        if (wide_deleted[d])
+            continue;
+        double score = 0.0;
+        int all = 1;
+        for (uint32_t t = 0; t < n_terms; t++) {
+            uint32_t tf = wide_tf[d][terms[t]];
+            if (!tf) {
+                all = 0;
+                break;
+            }
+            uint32_t df = 0;
+            for (int e = 0; e < WIDE_DOCS; e++)
+                if (wide_tf[e][terms[t]])
+                    df++;
+            double idf = log(1.0 + ((double)WIDE_DOCS - (double)df + 0.5) /
+                                       ((double)df + 0.5));
+            double dl = wide_len[d] ? (double)wide_len[d] : 1.0;
+            double f = (double)tf;
+            score += idf * (f * 2.2) / (f + 1.2 * (0.25 + 0.75 * dl / av));
+        }
+        if (all) {
+            scored[n_scored].docid = (uint32_t)d;
+            scored[n_scored].score = (double)(float)score;
+            n_scored++;
+        }
+    }
+    qsort(scored, n_scored, sizeof *scored, wide_cmp);
+    uint32_t found = n_scored < k ? n_scored : k;
+    memcpy(out, scored, (size_t)found * sizeof *out);
+    free(scored);
+    return found;
+}
+
+static void test_wide_df_prune(void) {
+    const char *path = "/tmp/pidx-dst-wide.pidx";
+    rng_state = 20261213;
+    memset(wide_deleted, 0, sizeof wide_deleted);
+    pidx_builder *b = pidx_builder_new(0);
+    CHECK(b != NULL, "wide builder_new");
+    for (int d = 0; d < WIDE_DOCS; d++) {
+        size_t off = 0;
+        uint32_t emitted = 0;
+        memset(wide_tf[d], 0, sizeof wide_tf[d]);
+        int ntok = 40 + (int)rnd_below(200);
+        for (int t = 0; t < ntok; t++) {
+            /* w0 is saturated (every doc), w1..w7 are sparse corporates */
+            uint32_t w = (t == 0 || rnd_below(4) == 0)
+                             ? 0
+                             : 1 + rnd_below(WIDE_TERMS - 1);
+            if (off + 8 >= sizeof wide_text)
+                break;
+            int wn = snprintf(wide_text + off, sizeof wide_text - off,
+                              "w%u ", w);
+            if (wn <= 0)
+                break;
+            off += (size_t)wn;
+            wide_tf[d][w]++;
+            emitted++;
+        }
+        wide_len[d] = emitted;
+        char pname[64];
+        snprintf(pname, sizeof pname, "src/wide%05d.rs", d);
+        CHECK(pidx_builder_add_doc(b, pname, (uint32_t)strlen(pname), NULL, 0,
+                                   wide_text, off, NULL) == PIDX_OK,
+              "wide add_doc");
+    }
+    /* Deletes must be filtered without changing df/avg_len identity. */
+    for (int d = 17; d < WIDE_DOCS; d += 977) {
+        wide_deleted[d] = 1;
+        CHECK(pidx_builder_mark_deleted(b, (uint32_t)d) == PIDX_OK,
+              "wide mark_deleted");
+    }
+    CHECK(pidx_builder_finish(b, path) == PIDX_OK, "wide finish");
+
+    int err = 0;
+    pidx_reader *r = pidx_open(path, 0, &err);
+    CHECK(r != NULL && err == PIDX_OK, "wide open");
+    if (!r)
+        return;
+    CHECK(pidx_doc_count(r) == (uint64_t)WIDE_DOCS, "wide doc count");
+    pidx_scratch *s = pidx_scratch_new();
+    CHECK(s != NULL, "wide scratch_new");
+    if (!s) {
+        pidx_close(r);
+        return;
+    }
+    static const struct {
+        const char *q;
+        uint32_t terms[3];
+        uint32_t n_terms;
+        uint32_t k;
+    } queries[] = {
+        {"w0", {0, 0, 0}, 1, 10},
+        {"w0", {0, 0, 0}, 1, 1},
+        {"w1", {1, 0, 0}, 1, 10},
+        {"w0 w1", {0, 1, 0}, 2, 10},
+        {"w2 w5", {2, 5, 0}, 2, 10},
+        {"w0 w1 w3", {0, 1, 3}, 3, 10},
+    };
+    const uint32_t n_queries =
+        (uint32_t)(sizeof queries / sizeof queries[0]);
+    for (uint32_t qi = 0; qi < n_queries; qi++) {
+        oscored_t want[25];
+        pidx_hit got[25];
+        uint32_t got_n = 0;
+        uint32_t want_n = wide_oracle(queries[qi].terms, queries[qi].n_terms,
+                                      queries[qi].k, want);
+        pidx_scratch_reset_metrics(s);
+        CHECK(pidx_search(r, s, queries[qi].q, queries[qi].k, got, &got_n) ==
+                  PIDX_OK,
+              "wide search rc");
+        CHECK(got_n == want_n, "wide hit count vs oracle");
+        for (uint32_t h = 0; h < got_n && h < want_n; h++) {
+            CHECK(got[h].docid == want[h].docid, "wide topk docid");
+            CHECK(fabs((double)got[h].score - want[h].score) < 1e-3,
+                  "wide topk score");
+            CHECK(!wide_deleted[got[h].docid], "wide deleted excluded");
+        }
+        const pidx_query_metrics_t *m = pidx_scratch_metrics(s);
+        /* The regime only matters if pruning actually ran: a saturated
+         * term spans WIDE_DOCS/64 blocks, so many must have been seen. */
+        CHECK(m->blocks_seen >= 50, "wide pruning regime reached");
+        CHECK(m->blocks_decoded <= m->blocks_seen,
+              "wide decoded <= seen");
+
+        /* The in-library exhaustive scan must agree with the oracle and
+         * with the fast path on the same query. */
+        pidx_hit ref[25];
+        uint32_t ref_n = 0;
+        CHECK(pidx_search_reference(r, s, queries[qi].q, queries[qi].k, ref,
+                                    &ref_n) == PIDX_OK,
+              "wide reference rc");
+        CHECK(ref_n == got_n, "wide reference hit count");
+        for (uint32_t h = 0; h < ref_n && h < got_n; h++) {
+            CHECK(ref[h].docid == got[h].docid, "wide reference docid");
+            CHECK(ref[h].score == got[h].score, "wide reference score bits");
+        }
+    }
+    pidx_scratch_free(s);
+    pidx_close(r);
+    remove(path);
+}
+
 int main(int argc, char **argv) {
     uint64_t seed = 1;
     if (argc > 1)
@@ -810,6 +993,7 @@ int main(int argc, char **argv) {
     test_graph(seed + 2000);
     test_modes_and_deletes();
     test_corruption();
+    test_wide_df_prune();
     if (failures) {
         fprintf(stderr, "dst seed %llu: %d failures\n",
                 (unsigned long long)seed, failures);

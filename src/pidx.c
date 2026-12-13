@@ -2072,113 +2072,109 @@ static int hit_worse(const pidx_hit *a, const pidx_hit *b) {
     return a->docid > b->docid;
 }
 
-int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
-                uint32_t k, pidx_hit *out, uint32_t *n_out) {
-    if (!r || !s || !query || !out || !n_out || k == 0)
-        return PIDX_ERR_ARG;
-    *n_out = 0;
-    pidx_scratch_reset_metrics(s);
-    if (r->doc_count == 0 || r->term_count == 0)
-        return PIDX_OK;
-    double avg_len = pidx_avg_doc_len(r);
-    double n_docs = (double)r->doc_count;
-
-    /* tokenize query into views (same tokenizer, no line tracking):
-     * reuse a stack buffer of views via the builder flag defaults. */
+/* Tokenize `query` into view-expanded, lowercased, de-duplicated AND
+ * terms stored NUL-terminated in the scratch terms buffer. Returns 0 on
+ * success (*n_terms_out may be 0 when nothing survives) or a pidx
+ * error when the buffer cannot grow. */
+static int query_tokenize(pidx_scratch *s, const char *query,
+                          uint32_t *n_terms_out) {
+    /* Minimal re-tokenization: walk raw tokens, emit full+snake+camel
+     * lowercase views into terms_buf, dedup small arrays. */
     px_buf_t *tb = &s->terms_buf;
     tb->len = 0;
     uint32_t n_terms = 0;
-    {
-        /* Minimal re-tokenization: walk raw tokens, emit full+snake+camel
-         * lowercase views into terms_buf, dedup small arrays. */
-        size_t i = 0, qlen = strlen(query);
-        while (i < qlen && n_terms < PX_MAX_QUERY_TERMS) {
-            unsigned char c = (unsigned char)query[i];
-            if (!px_is_token_char(c)) {
-                i++;
+    size_t i = 0, qlen = strlen(query);
+    while (i < qlen && n_terms < PX_MAX_QUERY_TERMS) {
+        unsigned char c = (unsigned char)query[i];
+        if (!px_is_token_char(c)) {
+            i++;
+            continue;
+        }
+        size_t start = i;
+        while (i < qlen && px_is_token_char((unsigned char)query[i]))
+            i++;
+        const char *raw = query + start;
+        size_t len = i - start;
+        /* collect views of this token into a small local list */
+        const char *views[8];
+        size_t view_lens[8];
+        uint32_t n_views = 0;
+        views[n_views] = raw;
+        view_lens[n_views++] = len;
+        size_t j = 0;
+        int first = 1;
+        while (j <= len) {
+            size_t e = j;
+            while (e < len && raw[e] != '_')
+                e++;
+            if (!(first && e == len) && e > j && n_views < 8) {
+                views[n_views] = raw + j;
+                view_lens[n_views++] = e - j;
+            }
+            if (e > j) {
+                size_t starts[PX_TERM_MAX + 1];
+                uint32_t nseg = camel_starts(raw + j, e - j, starts);
+                if (nseg > 1) {
+                    for (uint32_t si = 0; si < nseg && n_views < 8; si++) {
+                        size_t ss = starts[si];
+                        size_t se = (si + 1 < nseg) ? starts[si + 1]
+                                                    : (e - j);
+                        views[n_views] = raw + j + ss;
+                        view_lens[n_views++] = se - ss;
+                    }
+                }
+            }
+            first = 0;
+            if (e >= len)
+                break;
+            j = e + 1;
+        }
+        for (uint32_t v = 0; v < n_views; v++) {
+            size_t vlen = view_lens[v];
+            if (vlen < PX_TERM_MIN || vlen > PX_TERM_MAX)
                 continue;
-            }
-            size_t start = i;
-            while (i < qlen && px_is_token_char((unsigned char)query[i]))
-                i++;
-            const char *raw = query + start;
-            size_t len = i - start;
-            /* collect views of this token into a small local list */
-            const char *views[8];
-            size_t view_lens[8];
-            uint32_t n_views = 0;
-            views[n_views] = raw;
-            view_lens[n_views++] = len;
-            size_t j = 0;
-            int first = 1;
-            while (j <= len) {
-                size_t e = j;
-                while (e < len && raw[e] != '_')
-                    e++;
-                if (!(first && e == len) && e > j && n_views < 8) {
-                    views[n_views] = raw + j;
-                    view_lens[n_views++] = e - j;
-                }
-                if (e > j) {
-                    size_t starts[PX_TERM_MAX + 1];
-                    uint32_t nseg = camel_starts(raw + j, e - j, starts);
-                    if (nseg > 1) {
-                        for (uint32_t si = 0; si < nseg && n_views < 8; si++) {
-                            size_t ss = starts[si];
-                            size_t se = (si + 1 < nseg) ? starts[si + 1]
-                                                        : (e - j);
-                            views[n_views] = raw + j + ss;
-                            view_lens[n_views++] = se - ss;
-                        }
-                    }
-                }
-                first = 0;
-                if (e >= len)
+            char low[PX_TERM_MAX + 1];
+            for (size_t x = 0; x < vlen; x++)
+                low[x] = px_lower(views[v][x]);
+            /* dedup against collected terms */
+            int dup = 0;
+            for (uint32_t t = 0; t < n_terms; t++) {
+                if (s->term_lens[t] == vlen &&
+                    memcmp(tb->data + s->term_offs[t], low, vlen) == 0) {
+                    dup = 1;
                     break;
-                j = e + 1;
-            }
-            for (uint32_t v = 0; v < n_views; v++) {
-                size_t vlen = view_lens[v];
-                if (vlen < PX_TERM_MIN || vlen > PX_TERM_MAX)
-                    continue;
-                char low[PX_TERM_MAX + 1];
-                for (size_t x = 0; x < vlen; x++)
-                    low[x] = px_lower(views[v][x]);
-                /* dedup against collected terms */
-                int dup = 0;
-                for (uint32_t t = 0; t < n_terms; t++) {
-                    if (s->term_lens[t] == vlen &&
-                        memcmp(tb->data + s->term_offs[t], low, vlen) == 0) {
-                        dup = 1;
-                        break;
-                    }
                 }
-                if (dup)
-                    continue;
-                s->term_offs[n_terms] = (uint32_t)tb->len;
-                s->term_lens[n_terms] = (uint32_t)vlen;
-                if (px_buf_push(tb, low, vlen) != 0)
-                    return PIDX_ERR_NOMEM;
-                if (px_buf_push(tb, "", 1) != 0)
-                    return PIDX_ERR_NOMEM;
-                n_terms++;
-                if (n_terms >= PX_MAX_QUERY_TERMS)
-                    break;
             }
+            if (dup)
+                continue;
+            s->term_offs[n_terms] = (uint32_t)tb->len;
+            s->term_lens[n_terms] = (uint32_t)vlen;
+            if (px_buf_push(tb, low, vlen) != 0)
+                return PIDX_ERR_NOMEM;
+            if (px_buf_push(tb, "", 1) != 0)
+                return PIDX_ERR_NOMEM;
+            n_terms++;
+            if (n_terms >= PX_MAX_QUERY_TERMS)
+                break;
         }
     }
-    if (n_terms == 0)
-        return PIDX_OK;
+    *n_terms_out = n_terms;
+    return PIDX_OK;
+}
 
-    (void)ensure_doc_lens(r);
-    /* resolve terms to cursors */
+/* Resolve tokenized terms into cursors (idf, block header, inline
+ * stream). Returns 1 when a term is absent from the index (AND means no
+ * hits, not an error) and 0 once every term has a live cursor. */
+static int query_resolve_terms(pidx_reader *r, pidx_scratch *s,
+                               uint32_t n_terms, double n_docs) {
+    px_buf_t *tb = &s->terms_buf;
     s->blk_total = 0;
     s->n_cursors = 0;
     for (uint32_t t = 0; t < n_terms; t++) {
         const char *term = (const char *)(tb->data + s->term_offs[t]);
         term_meta_t meta;
         if (reader_lookup_term(r, term, s->term_lens[t], &meta) != 0)
-            return PIDX_OK; /* AND semantics: missing term -> no hits */
+            return 1; /* AND semantics: missing term -> no hits */
         cursor_t *c = &s->cursors[s->n_cursors++];
         memset(c, 0, sizeof *c);
         c->block_off = meta.post_off;
@@ -2194,8 +2190,42 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
         c->inline_df = meta.df;
         s->metrics.terms_resolved++;
         if (cursor_load_header(r, c) != 0)
-            return PIDX_OK;
+            return 1;
     }
+    return 0;
+}
+
+/* Token length of one docid, from the cached array or the DOCS section. */
+static uint32_t reader_doc_len(const pidx_reader *r, uint32_t docid) {
+    if (r->doc_lens)
+        return r->doc_lens[docid];
+    const px_section_t *docs_sec = reader_section(r, "DOCS");
+    return px_get_u32le(r->base + docs_sec->offset +
+                        (uint64_t)docid * PX_DOC_ENTRY + 8);
+}
+
+int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
+                uint32_t k, pidx_hit *out, uint32_t *n_out) {
+    if (!r || !s || !query || !out || !n_out || k == 0)
+        return PIDX_ERR_ARG;
+    *n_out = 0;
+    pidx_scratch_reset_metrics(s);
+    if (r->doc_count == 0 || r->term_count == 0)
+        return PIDX_OK;
+    double avg_len = pidx_avg_doc_len(r);
+    double n_docs = (double)r->doc_count;
+
+    /* tokenize query into views (same tokenizer, no line tracking) */
+    uint32_t n_terms = 0;
+    int tok_rc = query_tokenize(s, query, &n_terms);
+    if (tok_rc != PIDX_OK)
+        return tok_rc;
+    if (n_terms == 0)
+        return PIDX_OK;
+
+    (void)ensure_doc_lens(r);
+    if (query_resolve_terms(r, s, n_terms, n_docs) != 0)
+        return PIDX_OK;
 
     /* top-k maintenance in scratch hits array (unsorted, k small) */
     if (s->hits_cap < k) {
@@ -2627,6 +2657,86 @@ static void topk_sort(pidx_scratch *s, uint32_t n_hits) {
         }
         s->hits[j] = key;
     }
+}
+
+/* Exhaustive reference scan: the correctness oracle for the ranked
+ * path, never a serving path. It decodes every posting of every
+ * resolved term, accumulates the same BM25 sum for each doc that
+ * matches all terms (in term order, so a doc's float score is identical
+ * to the fast path), and keeps the exact top-k under the same
+ * (score desc, docid asc) order.
+ *
+ * It performs no block skipping, no theta early exit and no cursor
+ * seeking, so a pruning defect cannot hide behind a digest agreed with
+ * another pruning build -- the failure mode that shipped in v0.20.0.
+ * Cost is a full posting scan plus two docid-wide accumulators, which is
+ * why callers are expected to be harnesses and tests. */
+int pidx_search_reference(pidx_reader *r, pidx_scratch *s, const char *query,
+                          uint32_t k, pidx_hit *out, uint32_t *n_out) {
+    if (!r || !s || !query || !out || !n_out || k == 0)
+        return PIDX_ERR_ARG;
+    *n_out = 0;
+    pidx_scratch_reset_metrics(s);
+    if (r->doc_count == 0 || r->term_count == 0)
+        return PIDX_OK;
+    double avg_len = pidx_avg_doc_len(r);
+    uint32_t n_terms = 0;
+    int tok_rc = query_tokenize(s, query, &n_terms);
+    if (tok_rc != PIDX_OK)
+        return tok_rc;
+    if (n_terms == 0)
+        return PIDX_OK;
+    (void)ensure_doc_lens(r);
+    if (query_resolve_terms(r, s, n_terms, (double)r->doc_count) != 0)
+        return PIDX_OK;
+
+    uint64_t nd = r->doc_count;
+    double *acc = (double *)calloc((size_t)nd, sizeof *acc);
+    uint32_t *match = (uint32_t *)calloc((size_t)nd, sizeof *match);
+    if (!acc || !match) {
+        free(acc);
+        free(match);
+        return PIDX_ERR_NOMEM;
+    }
+    for (uint32_t ci = 0; ci < s->n_cursors; ci++) {
+        cursor_t *c = &s->cursors[ci];
+        while (c->active) {
+            if (cursor_decode(r, c) != 0)
+                break;
+            for (uint32_t i = 0; i < c->n; i++) {
+                uint32_t doc = c->docs[i];
+                /* Immutable index: a posting past doc_count would be a
+                 * corrupt file, not a ranking input. */
+                if ((uint64_t)doc >= nd)
+                    continue;
+                acc[doc] += bm25_with_k(
+                    c->idf, c->tfs[i],
+                    bm25_k(reader_doc_len(r, doc), avg_len));
+                match[doc]++;
+            }
+            cursor_advance_block(r, c);
+        }
+    }
+    uint32_t n_hits = 0;
+    for (uint64_t d = 0; d < nd; d++) {
+        if (match[d] != n_terms || reader_is_deleted(r, (uint32_t)d))
+            continue;
+        pidx_hit hit;
+        hit.docid = (uint32_t)d;
+        hit.score = (float)acc[d];
+        s->metrics.docs_scored++;
+        if (topk_offer(s, &n_hits, k, hit) != 0) {
+            free(acc);
+            free(match);
+            return PIDX_ERR_NOMEM;
+        }
+    }
+    topk_sort(s, n_hits);
+    memcpy(out, s->hits, (size_t)n_hits * sizeof *out);
+    *n_out = n_hits;
+    free(acc);
+    free(match);
+    return PIDX_OK;
 }
 
 /* First raw token of query, lowercased, into buf. Returns length or 0. */

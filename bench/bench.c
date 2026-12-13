@@ -114,6 +114,13 @@ typedef struct {
     double brute_median_us;
     pidx_query_metrics_t metrics_per_query;
     uint32_t hits_per_query;
+    /* independent oracle gate (pidx_search_reference) */
+    uint32_t top_n;
+    uint32_t top_docids[10];
+    float top_scores[10];
+    int oracle_match;
+    double reference_us;
+    uint64_t oracle_docs_scored;
 } qbench_t;
 
 static int cmp_qbench(const void *a, const void *b) {
@@ -205,6 +212,7 @@ int main(int argc, char **argv) {
     const int n_queries = (int)(sizeof query_strs / sizeof query_strs[0]);
     qbench_t *qb = (qbench_t *)calloc((size_t)n_queries, sizeof(qbench_t));
     double *lat = (double *)malloc(sizeof(double) * ITERS);
+    int oracle_mismatches = 0;
 
     for (int qi = 0; qi < n_queries; qi++) {
         qbench_t *q = &qb[qi];
@@ -223,8 +231,16 @@ int main(int argc, char **argv) {
                 double tq1 = now_us();
                 if (round == 0)
                     lat[it] = tq1 - tq0;
-                if (round == 0)
+                if (round == 0) {
                     hits_total = n;
+                    if (it == 0) {
+                        q->top_n = n < 10 ? n : 10;
+                        for (uint32_t h = 0; h < q->top_n; h++) {
+                            q->top_docids[h] = hits[h].docid;
+                            q->top_scores[h] = hits[h].score;
+                        }
+                    }
+                }
                 /* metrics are per-search (reset inside pidx_search):
                  * accumulate per iteration */
                 const pidx_query_metrics_t *m = pidx_scratch_metrics(s);
@@ -261,6 +277,33 @@ int main(int argc, char **argv) {
         q->metrics_per_query.docs_scored = m_sum[5] / (ROUNDS * ITERS);
         q->metrics_per_query.suffix_terms_built = m_sum[6];
 
+        /* Independent oracle gate: the exhaustive reference scan must
+         * reproduce the fast path's top-k exactly (docid and float
+         * score). A mismatch is a pruning/ranking defect and fails the
+         * run; digest equality between two pruning builds cannot see
+         * that class of error (v0.20.0 shipped it). */
+        {
+            pidx_hit ref[16];
+            uint32_t ref_n = 0;
+            double to = now_us();
+            int rrc = pidx_search_reference(r, s, q->query, 10, ref, &ref_n);
+            q->reference_us = now_us() - to;
+            q->oracle_docs_scored = rrc == PIDX_OK
+                                        ? pidx_scratch_metrics(s)->docs_scored
+                                        : 0;
+            q->oracle_match = rrc == PIDX_OK && ref_n == q->top_n;
+            for (uint32_t h = 0; q->oracle_match && h < ref_n; h++)
+                if (ref[h].docid != q->top_docids[h] ||
+                    ref[h].score != q->top_scores[h])
+                    q->oracle_match = 0;
+            if (!q->oracle_match)
+                fprintf(stderr,
+                        "oracle mismatch: query=%s fast_n=%u ref_n=%u rc=%d\n",
+                        q->query, q->top_n, ref_n, rrc);
+            if (!q->oracle_match)
+                oracle_mismatches++;
+        }
+
         /* brute-force substring scan, same rounds discipline */
         double bf_means[ROUNDS];
         for (int round = 0; round < ROUNDS; round++) {
@@ -289,14 +332,15 @@ int main(int argc, char **argv) {
     qsort(qb, (size_t)n_queries, sizeof(qbench_t), cmp_qbench);
     for (int qi = 0; qi < n_queries; qi++) {
         qbench_t *q = &qb[qi];
-        printf("query=%-16s p50=%.1fus p95=%.1fus p99=%.1fus median=%.1fus relMAD=%.3f stable=%d hits=%u brute=%.1fus matched=%llu skip=%llu/%llu dec=%llu scored=%llu\n",
+        printf("query=%-16s p50=%.1fus p95=%.1fus p99=%.1fus median=%.1fus relMAD=%.3f stable=%d hits=%u brute=%.1fus matched=%llu skip=%llu/%llu dec=%llu scored=%llu oracle=%s ref=%.1fus\n",
                q->query, q->p50_us, q->p95_us, q->p99_us, q->median_us,
                q->rel_mad, q->stable, q->hits_per_query, q->brute_median_us,
                (unsigned long long)q->docs_matched_brute,
                (unsigned long long)q->metrics_per_query.blocks_skipped,
                (unsigned long long)q->metrics_per_query.blocks_seen,
                (unsigned long long)q->metrics_per_query.blocks_decoded,
-               (unsigned long long)q->metrics_per_query.docs_scored);
+               (unsigned long long)q->metrics_per_query.docs_scored,
+               q->oracle_match ? "match" : "MISMATCH", q->reference_us);
     }
 
     FILE *out = fopen(receipt_path, "w");
@@ -324,11 +368,13 @@ int main(int argc, char **argv) {
         qbench_t *q = &qb[qi];
         const pidx_query_metrics_t *m = &q->metrics_per_query;
         fprintf(out,
-                "    {\"query\": \"%s\", \"p50_us\": %.2f, \"p95_us\": %.2f, \"p99_us\": %.2f, \"median_us\": %.2f, \"rel_mad\": %.4f, \"stable\": %s, \"hits\": %u, \"brute_scan_us\": %.2f, \"docs_matched_brute\": %llu, \"metrics_per_query\": {\"terms_resolved\": %llu, \"blocks_seen\": %llu, \"blocks_skipped\": %llu, \"blocks_decoded\": %llu, \"postings_decoded\": %llu, \"docs_scored\": %llu, \"suffix_terms_built_total\": %llu}}%s\n",
+                "    {\"query\": \"%s\", \"p50_us\": %.2f, \"p95_us\": %.2f, \"p99_us\": %.2f, \"median_us\": %.2f, \"rel_mad\": %.4f, \"stable\": %s, \"hits\": %u, \"brute_scan_us\": %.2f, \"docs_matched_brute\": %llu, \"oracle\": {\"match\": %s, \"reference_us\": %.2f, \"reference_docs_scored\": %llu}, \"metrics_per_query\": {\"terms_resolved\": %llu, \"blocks_seen\": %llu, \"blocks_skipped\": %llu, \"blocks_decoded\": %llu, \"postings_decoded\": %llu, \"docs_scored\": %llu, \"suffix_terms_built_total\": %llu}}%s\n",
                 q->query, q->p50_us, q->p95_us, q->p99_us, q->median_us,
                 q->rel_mad, q->stable ? "true" : "false", q->hits_per_query,
                 q->brute_median_us,
                 (unsigned long long)q->docs_matched_brute,
+                q->oracle_match ? "true" : "false", q->reference_us,
+                (unsigned long long)q->oracle_docs_scored,
                 (unsigned long long)m->terms_resolved,
                 (unsigned long long)m->blocks_seen,
                 (unsigned long long)m->blocks_skipped,
@@ -338,7 +384,10 @@ int main(int argc, char **argv) {
                 (unsigned long long)m->suffix_terms_built,
                 qi + 1 < n_queries ? "," : "");
     }
-    fprintf(out, "  ]\n}\n");
+    fprintf(out, "  ],\n");
+    fprintf(out,
+            "  \"oracle_gate\": {\"reference_scan\": \"pidx_search_reference\", \"compared\": \"topk_docid_and_float_score\", \"all_match\": %s}\n}\n",
+            oracle_mismatches == 0 ? "true" : "false");
     fclose(out);
     printf("receipt: %s\n", receipt_path);
 
@@ -350,5 +399,10 @@ int main(int argc, char **argv) {
         free(texts[d]);
     free(texts);
     free(lens);
+    if (oracle_mismatches) {
+        fprintf(stderr, "oracle gate failed on %d quer%s\n",
+                oracle_mismatches, oracle_mismatches == 1 ? "y" : "ies");
+        return 2;
+    }
     return 0;
 }

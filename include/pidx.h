@@ -124,6 +124,16 @@ void pidx_scratch_reset_metrics(pidx_scratch *s);
 int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
                 uint32_t k, pidx_hit *out, uint32_t *n_out);
 
+/* Exhaustive reference scan for the ranked path: same tokenizer, idf and
+ * BM25 terms as pidx_search, but every posting is decoded, every doc that
+ * matches all terms is scored, and no block skipping / theta early exit /
+ * cursor seeking is applied. Ordering and per-doc scores are identical to
+ * pidx_search while the fast path is sound; a disagreement is a pruning
+ * or ranking defect. Harness/test oracle only -- cost is a full posting
+ * scan plus two docid-wide accumulators. */
+int pidx_search_reference(pidx_reader *r, pidx_scratch *s, const char *query,
+                          uint32_t k, pidx_hit *out, uint32_t *n_out);
+
 /* Query modes. RANKED is the BM25 view-expansion AND search above.
  * EXACT looks up the first query token's full lowercase form as one
  * dictionary term (no view expansion) and ranks by term frequency.

@@ -76,3 +76,53 @@ included in query timings; treat as smoke evidence, not scores):
 indexed in 0.37 s to a 1,046,436-byte snapshot; BM25 and phrase
 queries returned in 12–26 ms wall time including process startup.
 Corpus: `find src vendor <additional-source-trees>/src -name '*.rs|*.c|*.h|*.html|*.md|*.toml' -size -512k`.
+
+## Correctness oracle gate (round 22)
+
+Digest equality between two arms proves only that two builds agree, not
+that either is right: v0.20.0's unsound early exit passed the arm-to-arm
+digest gate because the baseline carried the same defect. The harness now
+carries an independent oracle, `pidx_search_reference`: an exhaustive scan
+that shares tokenization, idf and BM25 terms with `pidx_search` but decodes
+every posting, scores every doc matching all terms, and applies no block
+skipping, no theta early exit and no cursor seeking.
+
+```text
+[query]
+   |
+   +--> [fast path: skip / early exit / seek] --> top10_fast
+   |                                                  |
+   +--> [reference: full posting scan, no bounds] --> top10_ref
+                                                      |
+                                                      v
+                                          [docid + float score equal?]
+                                                      |
+                            +-------------------------+-------------------------+
+                            |                                                   |
+                         yes|                                                 no|
+                            v                                                   v
+              [receipt: oracle.match = true]              [exit 2 (bench) / 3 (compare)]
+              [arm stays eligible]                        [arm disqualified]
+```
+
+| Property | Requirement |
+| --- | --- |
+| Compared | top-k docids **and** float scores, same order (score desc, docid asc) |
+| Fast path | `pidx_search`, i.e. whatever pruning the release ships |
+| Oracle | `pidx_search_reference`, full scan, fixed answer by construction |
+| On mismatch | `build/pidx-bench` exits 2, `build/pidx-compare` exits 3; auto-bench disqualifies the arm |
+| Receipt fields | `queries[].oracle.{match,reference_us,reference_docs_scored}`, `oracle_gate.all_match` |
+
+Regime coverage: the seeded `tests/dst.c` corpora top out at 400 docs, i.e.
+a saturated term spans a handful of 64-posting blocks, so bounds and early
+exits barely fire. `test_wide_df_prune` adds a saturated fixture (8192
+docs, `w0` in every doc, `w1..w7` sparse, delete-marked docs, 128+ blocks
+per term) scored against the file's own exhaustive BM25 oracle. Evidence
+that the regime matters: loosening the suffix bound to `ub_rem <= theta *
+1.01` leaves the 120-doc merged fixture with 7 ordering failures but makes
+the wide fixture report 28 mismatches, and the exhaustive reference scan
+disagrees on the same queries.
+
+Cost of the oracle is a full posting scan (0.8–2.0 ms per query on the
+20k-doc synthetic corpus vs 0.13–1.36 ms for the fast path), so it is
+measuring infrastructure only — never a serving path.

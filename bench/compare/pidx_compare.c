@@ -273,6 +273,7 @@ int main(int argc, char **argv) {
     sha256_t digest_ctx;
     sha256_init(&digest_ctx);
     uint64_t tot_blocks_skipped = 0, tot_blocks_decoded = 0, tot_docs_scored = 0;
+    int oracle_mismatches = 0;
     if (auto_bench) {
         pooled_cap = (size_t)ROUNDS * (size_t)iters * (size_t)n_queries;
         pooled = (double *)malloc(pooled_cap * sizeof(double));
@@ -298,6 +299,7 @@ int main(int argc, char **argv) {
         uint64_t m_sum[6] = {0};
         uint32_t top10[10];
         uint32_t top10_n = 0;
+        float top10_score[10];
         for (int round = 0; round < ROUNDS; round++) {
             double tr0 = now_us();
             for (int it = 0; it < iters; it++) {
@@ -312,8 +314,10 @@ int main(int argc, char **argv) {
                     lat[it] = tq1 - tq0;
                     if (it == 0) {
                         top10_n = n < 10 ? n : 10;
-                        for (uint32_t h = 0; h < top10_n; h++)
+                        for (uint32_t h = 0; h < top10_n; h++) {
                             top10[h] = hits[h].docid;
+                            top10_score[h] = hits[h].score;
+                        }
                     }
                 }
                 const pidx_query_metrics_t *m = pidx_scratch_metrics(s);
@@ -335,11 +339,36 @@ int main(int argc, char **argv) {
             devs[i] = fabs(round_means[i] - med);
         double mad = median_of(devs, ROUNDS);
         double rel_mad = med > 0 ? mad / med : 0.0;
+        /* Independent oracle: the exhaustive reference scan must
+         * reproduce the fast path's top-10 (docid and float score). Two
+         * pruning builds can agree on a digest while both are wrong
+         * (v0.20.0), so digest equality alone is not a correctness
+         * gate. A mismatch disqualifies this arm. */
+        int oracle_ok = 0;
+        uint32_t ref_n = 0;
+        {
+            pidx_hit ref_hits[16];
+            if (pidx_search_reference(r, s, q, 10, ref_hits, &ref_n) ==
+                PIDX_OK) {
+                oracle_ok = ref_n == top10_n;
+                for (uint32_t h = 0; oracle_ok && h < ref_n; h++)
+                    if (ref_hits[h].docid != top10[h] ||
+                        ref_hits[h].score != top10_score[h])
+                        oracle_ok = 0;
+            }
+        }
+        if (!oracle_ok) {
+            oracle_mismatches++;
+            fprintf(stderr,
+                    "oracle mismatch: query=%s fast_n=%u ref_n=%u\n", q,
+                    top10_n, ref_n);
+        }
         fprintf(out,
-                "    {\"query\": \"%s\", \"p50_us\": %.2f, \"p95_us\": %.2f, \"p99_us\": %.2f, \"median_us\": %.2f, \"rel_mad\": %.4f, \"stable\": %s, \"top10\": [",
+                "    {\"query\": \"%s\", \"p50_us\": %.2f, \"p95_us\": %.2f, \"p99_us\": %.2f, \"median_us\": %.2f, \"rel_mad\": %.4f, \"stable\": %s, \"oracle_match\": %s, \"top10\": [",
                 q, percentile(lat, iters, 0.50), percentile(lat, iters, 0.95),
                 percentile(lat, iters, 0.99), med, rel_mad,
-                rel_mad <= 0.10 ? "true" : "false");
+                rel_mad <= 0.10 ? "true" : "false",
+                oracle_ok ? "true" : "false");
         for (uint32_t h = 0; h < top10_n; h++)
             fprintf(out, "%s%u", h ? "," : "", top10[h]);
         fprintf(out,
@@ -404,5 +433,10 @@ int main(int argc, char **argv) {
     free(names);
     free(texts);
     free(lens);
+    if (oracle_mismatches) {
+        fprintf(stderr, "oracle gate failed on %d quer%s\n", oracle_mismatches,
+                oracle_mismatches == 1 ? "y" : "ies");
+        return 3;
+    }
     return 0;
 }
