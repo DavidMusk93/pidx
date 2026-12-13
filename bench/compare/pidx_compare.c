@@ -182,15 +182,21 @@ int main(int argc, char **argv) {
     }
 
     const char *index_path = "/tmp/pidx-compare.pidx";
+    const char *env_index = getenv("PIDX_INDEX_PATH");
+    if (env_index)
+        index_path = env_index;
+    int skip_build = getenv("PIDX_SKIP_BUILD") != NULL;
     double t0 = now_us();
-    pidx_builder *b = pidx_builder_new(0);
-    for (size_t i = 0; i < n_names; i++) {
-        pidx_builder_add_doc(b, names[i], (uint32_t)strlen(names[i]), NULL, 0,
-                             texts[i], lens[i], NULL);
-    }
-    if (pidx_builder_finish(b, index_path) != PIDX_OK) {
-        fprintf(stderr, "build failed\n");
-        return 1;
+    if (!skip_build) {
+        pidx_builder *b = pidx_builder_new(0);
+        for (size_t i = 0; i < n_names; i++) {
+            pidx_builder_add_doc(b, names[i], (uint32_t)strlen(names[i]), NULL,
+                                 0, texts[i], lens[i], NULL);
+        }
+        if (pidx_builder_finish(b, index_path) != PIDX_OK) {
+            fprintf(stderr, "build failed\n");
+            return 1;
+        }
     }
     double build_s = (now_us() - t0) / 1e6;
     FILE *fp = fopen(index_path, "rb");
@@ -367,7 +373,8 @@ int main(int argc, char **argv) {
     free(lat);
     pidx_scratch_free(s);
     pidx_close(r);
-    remove(index_path);
+    if (!skip_build && !env_index)
+        remove(index_path);
     for (size_t i = 0; i < n_names; i++) {
         free(names[i]);
         free(texts[i]);

@@ -11,6 +11,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <pthread.h>
+#include <stdatomic.h>
 
 #define PX_MAGIC "PIDX"
 #define PX_VERSION 2u /* final-state format; no legacy versions */
@@ -1126,9 +1127,9 @@ struct pidx_reader {
     float **term_suffix;
     pthread_mutex_t idx_mu;
     int idx_mu_ready;
-    int term_index_built;
+    _Atomic int term_index_built;
     uint32_t *doc_lens; /* lazily materialized token_len per doc */
-    int doc_lens_built;
+    _Atomic int doc_lens_built;
     uint32_t *term_suffix_blocks;
     uint8_t *term_suffix_state;
     pthread_mutex_t suffix_mu;
@@ -1273,6 +1274,8 @@ static int reader_lookup_term(const pidx_reader *r, const char *term,
 /* Lazily build the term-block directory on first lookup (lean open:
  * pidx_open never walks TERM). Mutex-guarded; callers hold no lock. */
 static int ensure_term_index(pidx_reader *r) {
+    if (atomic_load_explicit(&r->term_index_built, memory_order_acquire))
+        return 0;
     pthread_mutex_lock(&r->idx_mu);
     if (r->term_index_built) {
         pthread_mutex_unlock(&r->idx_mu);
@@ -1321,7 +1324,7 @@ static int ensure_term_index(pidx_reader *r) {
         }
         r->n_blocks = nb;
     }
-    r->term_index_built = 1;
+    atomic_store_explicit(&r->term_index_built, 1, memory_order_release);
     rc = 0;
 done:
     pthread_mutex_unlock(&r->idx_mu);
@@ -1331,6 +1334,8 @@ done:
 /* Lazily materialize per-doc token lengths into a flat array so the
  * scoring loop never chases DOCS entries through the mapping. */
 static int ensure_doc_lens(pidx_reader *r) {
+    if (atomic_load_explicit(&r->doc_lens_built, memory_order_acquire))
+        return 0;
     pthread_mutex_lock(&r->idx_mu);
     if (r->doc_lens_built) {
         pthread_mutex_unlock(&r->idx_mu);
@@ -1348,7 +1353,7 @@ static int ensure_doc_lens(pidx_reader *r) {
         const uint8_t *ent = r->base + docs_sec->offset + d * PX_DOC_ENTRY;
         r->doc_lens[d] = px_get_u32le(ent + 8);
     }
-    r->doc_lens_built = 1;
+    atomic_store_explicit(&r->doc_lens_built, 1, memory_order_release);
     rc = 0;
 done:
     pthread_mutex_unlock(&r->idx_mu);
@@ -2289,7 +2294,8 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
                 all = 0;
                 continue;
             }
-            cursor_seek_to(r, c, cand);
+            if (!(c->decoded && c->pos < c->n && c->docs[c->pos] == cand))
+                cursor_seek_to(r, c, cand);
             /* seek guarantees decoded when active */
             if (!c->active || !c->decoded || c->docs[c->pos] != cand) {
                 all = 0;
