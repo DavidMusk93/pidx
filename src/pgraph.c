@@ -332,6 +332,9 @@ pgraph_reader *pgraph_open(const char *path, uint32_t flags, int *err) {
             goto done;
         }
         g->base = (const uint8_t *)map;
+#if defined(MADV_RANDOM)
+        madvise(g->base, g->map_len, MADV_RANDOM);
+#endif
     }
     {
         px_header_t hdr;

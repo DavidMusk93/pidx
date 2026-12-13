@@ -13,7 +13,7 @@
 #include <pthread.h>
 
 #define PX_MAGIC "PIDX"
-#define PX_VERSION 3u
+#define PX_VERSION 4u
 #define PX_TERM_BLOCK 32u
 #define PX_POST_BLOCK 128u
 #define PX_POST_HDR1 20u /* v1: normf, n, byte_len, first, last */
@@ -49,6 +49,85 @@ static char px_lower(char c) {
 static int px_is_token_char(unsigned char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
            (c >= '0' && c <= '9') || c == '_' || c >= 0x80u;
+}
+
+/* Frame-of-reference bitpacking for one u32 stream:
+ * [u32 min][u8 width][packed LSB-first (v-min) in `width` bits].
+ * Entropy-chosen per block: dominated streams (line deltas) cost
+ * ~1 bit/value; wide-gap blocks widen adaptively. */
+static int pack_for(const uint32_t *vals, uint32_t n, px_buf_t *out) {
+    uint32_t mn = n ? vals[0] : 0;
+    uint32_t mx = mn;
+    for (uint32_t i = 1; i < n; i++) {
+        if (vals[i] < mn)
+            mn = vals[i];
+        if (vals[i] > mx)
+            mx = vals[i];
+    }
+    uint32_t range = mx - mn;
+    uint8_t width = 0;
+    while ((range >> width) != 0)
+        width++;
+    uint8_t hdr[5];
+    px_put_u32le(hdr, mn);
+    hdr[4] = width;
+    if (px_buf_push(out, hdr, sizeof hdr) != 0)
+        return -1;
+    uint64_t acc = 0;
+    int accbits = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        acc |= (uint64_t)(vals[i] - mn) << accbits;
+        accbits += width;
+        while (accbits >= 8) {
+            uint8_t byte = (uint8_t)(acc & 0xFFu);
+            if (px_buf_push(out, &byte, 1) != 0)
+                return -1;
+            acc >>= 8;
+            accbits -= 8;
+        }
+    }
+    if (accbits > 0) {
+        uint8_t byte = (uint8_t)(acc & 0xFFu);
+        if (px_buf_push(out, &byte, 1) != 0)
+            return -1;
+    }
+    return 0;
+}
+
+static uint32_t for_packed_len(uint32_t n, uint8_t width) {
+    return (uint32_t)(((uint64_t)n * width + 7u) / 8u);
+}
+
+/* Unpack n FOR values from p (bounded by end). Returns bytes consumed
+ * (header + packed) or 0 on error/bounds violation. */
+static size_t unpack_for(const uint8_t *p, const uint8_t *end, uint32_t n,
+                         uint32_t *out) {
+    if (p + 5 > end)
+        return 0;
+    uint32_t mn = px_get_u32le(p);
+    uint8_t width = p[4];
+    const uint8_t *q = p + 5;
+    if (width > 32 || (uint64_t)(end - q) < for_packed_len(n, width))
+        return 0;
+    if (width == 0) {
+        for (uint32_t i = 0; i < n; i++)
+            out[i] = mn;
+        return 5;
+    }
+    uint64_t acc = 0;
+    int accbits = 0;
+    const uint8_t *cur = q;
+    uint64_t mask = (1ULL << width) - 1ULL;
+    for (uint32_t i = 0; i < n; i++) {
+        while (accbits < width) {
+            acc |= (uint64_t)(*cur++) << accbits;
+            accbits += 8;
+        }
+        out[i] = mn + (uint32_t)(acc & mask);
+        acc >>= width;
+        accbits -= width;
+    }
+    return (size_t)(cur - p);
 }
 
 /* -------------------------------------------------------------- builder */
@@ -611,7 +690,7 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
                 for (uint32_t x = 0; x < chunk; x++) {
                     bposting_t *post = &term->posts[p + x];
                     double f = (double)post->tf;
-                    double dl = b->docs[post->docid].token_len ? (double)b->docs[post->docid].token_len : 1.0;
+                    double dl = b->docs[post->docid - b->docid_base].token_len ? (double)b->docs[post->docid - b->docid_base].token_len : 1.0;
                     double norm = (f * 2.2) / (f + 1.2 * (0.25 + 0.75 * dl / avgl));
                     if ((float)norm > block_max_norm)
                         block_max_norm = (float)norm;
@@ -619,32 +698,37 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
                         block_max_tf = post->tf;
                 }
             }
-            uint64_t prev_doc = 0;
-            for (uint32_t x = 0; x < chunk; x++) {
-                bposting_t *post = &term->posts[p + x];
-                uint8_t vb[10];
-                size_t vn = px_varint_put(vb, post->docid - prev_doc);
-                prev_doc = post->docid;
-                if (px_buf_push(&block, vb, vn) != 0)
-                    goto done;
-                vn = px_varint_put(vb, post->tf);
-                if (px_buf_push(&block, vb, vn) != 0)
-                    goto done;
-                vn = px_varint_put(vb, post->n_lines);
-                if (px_buf_push(&block, vb, vn) != 0)
-                    goto done;
-                uint64_t prev_line = 0;
-                uint64_t prev_seq = 0;
-                for (uint32_t li = 0; li < post->n_lines; li++) {
-                    vn = px_varint_put(vb, post->seqs[li] - prev_seq);
-                    prev_seq = post->seqs[li];
-                    if (px_buf_push(&occbuf, vb, vn) != 0)
-                        goto done;
-                    vn = px_varint_put(vb, post->lines[li] - prev_line);
-                    prev_line = post->lines[li];
-                    if (px_buf_push(&occbuf, vb, vn) != 0)
-                        goto done;
+            {
+                /* v4 FOR-bitpacked streams (see pack_for). */
+                uint32_t gaps[PX_POST_BLOCK];
+                uint32_t tfs_arr[PX_POST_BLOCK];
+                uint32_t noccs_arr[PX_POST_BLOCK];
+                uint32_t seqd[PX_POST_BLOCK * PX_OCC_STORE_CAP];
+                uint32_t lined[PX_POST_BLOCK * PX_OCC_STORE_CAP];
+                uint32_t n_occ_total = 0;
+                uint32_t prev_doc = term->posts[p].docid;
+                for (uint32_t x = 0; x < chunk; x++) {
+                    bposting_t *post = &term->posts[p + x];
+                    if (x > 0)
+                        gaps[x - 1] = post->docid - prev_doc;
+                    prev_doc = post->docid;
+                    tfs_arr[x] = post->tf;
+                    noccs_arr[x] = post->n_lines;
+                    uint32_t prev_line = 0, prev_seq = 0;
+                    for (uint32_t li = 0; li < post->n_lines; li++) {
+                        seqd[n_occ_total] = post->seqs[li] - prev_seq;
+                        prev_seq = post->seqs[li];
+                        lined[n_occ_total] = post->lines[li] - prev_line;
+                        prev_line = post->lines[li];
+                        n_occ_total++;
+                    }
                 }
+                if (pack_for(gaps, chunk - 1, &block) != 0 ||
+                    pack_for(tfs_arr, chunk, &block) != 0 ||
+                    pack_for(noccs_arr, chunk, &block) != 0 ||
+                    pack_for(seqd, n_occ_total, &occbuf) != 0 ||
+                    pack_for(lined, n_occ_total, &occbuf) != 0)
+                    goto done;
             }
             uint8_t hdr[PX_POST_HDR3];
             {
@@ -951,11 +1035,16 @@ pidx_reader *pidx_open(const char *path, uint32_t flags, int *err) {
             goto done;
         }
         r->base = (const uint8_t *)map;
+#if defined(MADV_RANDOM)
+        /* Postings access is random by query; disable kernel readahead
+         * (fidx lesson: MADV_RANDOM cut cold misses ~3x there). */
+        madvise(r->base, r->map_len, MADV_RANDOM);
+#endif
     }
     {
         px_header_t hdr;
         if (px_header_unpack(&hdr, r->base, r->map_len, PX_MAGIC) != 0 ||
-            (hdr.version != 1 && hdr.version != 2 && hdr.version != PX_VERSION) ||
+            (hdr.version < 1 || hdr.version > PX_VERSION) ||
             hdr.header_len != PX_HEADER_LEN ||
             hdr.section_count == 0 || hdr.section_count > PX_MAX_SECTIONS ||
             hdr.total_len + 4 != r->map_len ||
@@ -1200,6 +1289,8 @@ typedef struct {
     double idf;
     uint32_t blk_idx;
     uint32_t max_tf_v2;
+    const float *suf_cache;
+    uint32_t suf_nb;
     uint32_t ordinal;
     uint64_t meta_post_off;
     uint64_t meta_post_len;
@@ -1320,6 +1411,19 @@ static double bm25_score(double idf, uint32_t tf, uint32_t doc_len,
     return idf * (f * (k1 + 1.0)) / (f + k1 * (1.0 - b + b * dl / av));
 }
 
+/* Per-doc BM25 length normalization K = k1*(1-b+b*dl/avg), shared by
+ * all terms scoring the same candidate doc. */
+static double bm25_k(uint32_t doc_len, double avg_len) {
+    double dl = doc_len ? (double)doc_len : 1.0;
+    double av = avg_len > 0.0 ? avg_len : 1.0;
+    return 1.2 * (0.25 + 0.75 * dl / av);
+}
+
+static double bm25_with_k(double idf, uint32_t tf, double k_norm) {
+    double f = (double)tf;
+    return idf * (f * 2.2) / (f + k_norm);
+}
+
 static int cursor_load_header(const pidx_reader *r, cursor_t *c) {
     if (c->block_off + r->post_hdr_len > c->post_end) {
         c->active = 0;
@@ -1365,6 +1469,36 @@ static int cursor_load_header(const pidx_reader *r, cursor_t *c) {
 static int cursor_decode(const pidx_reader *r, cursor_t *c) {
     if (c->decoded)
         return 0;
+    if (r->version >= 4) {
+        const uint8_t *p = r->base + c->block_off + r->post_hdr_len;
+        const uint8_t *end = p + c->entry_len;
+        uint32_t gaps[PX_POST_BLOCK];
+        uint32_t noccs[PX_POST_BLOCK];
+        size_t used;
+        const uint8_t *q = p;
+        used = unpack_for(q, end, c->n ? c->n - 1 : 0, gaps);
+        if (!used)
+            return -1;
+        q += used;
+        size_t used2 = unpack_for(q, end, c->n, c->tfs);
+        if (!used2)
+            return -1;
+        q += used2;
+        used = unpack_for(q, end, c->n, noccs);
+        if (!used)
+            return -1;
+        if (c->n) {
+            c->docs[0] = c->first_doc;
+            for (uint32_t i = 1; i < c->n; i++)
+                c->docs[i] = c->docs[i - 1] + gaps[i - 1];
+        }
+        c->decoded = 1;
+        if (c->metrics) {
+            c->metrics->blocks_decoded++;
+            c->metrics->postings_decoded += c->n;
+        }
+        return 0;
+    }
     const uint8_t *p = r->base + c->block_off + r->post_hdr_len;
     const uint8_t *end = p + c->entry_len;
     uint64_t doc = 0;
@@ -1420,6 +1554,27 @@ static int cursor_advance_posting(const pidx_reader *r, cursor_t *c) {
         return c->active ? 0 : -1;
     }
     return 0;
+}
+
+/* Seek cursor to first posting >= target, jumping whole blocks by
+ * header (no decode) when the block ends before target. */
+static void cursor_seek_to(const pidx_reader *r, cursor_t *c,
+                           uint32_t target) {
+    while (c->active) {
+        if (!c->decoded && target > c->last_doc) {
+            cursor_advance_block(r, c);
+            continue;
+        }
+        if (!c->decoded && cursor_decode(r, c) != 0) {
+            c->active = 0;
+            return;
+        }
+        while (c->pos < c->n && c->docs[c->pos] < target)
+            c->pos++;
+        if (c->pos < c->n)
+            return;
+        cursor_advance_block(r, c);
+    }
 }
 
 static uint32_t cursor_cur_doc(const pidx_reader *r, cursor_t *c) {
@@ -1749,18 +1904,24 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
                 cursor_t *c = &s->cursors[ci];
                 if (!c->active)
                     continue;
-                term_meta_t m;
-                m.df = 0;
-                m.post_off = c->meta_post_off;
-                m.post_len = c->meta_post_len;
-                m.ordinal = c->ordinal;
-                uint32_t nb = 0;
-                const float *suf = reader_term_suffix(r, c->ordinal, &m, &nb, &s->metrics);
-                if (!suf || c->blk_idx >= nb) {
+                if (!c->suf_cache) {
+                    term_meta_t m;
+                    m.df = 0;
+                    m.post_off = c->meta_post_off;
+                    m.post_len = c->meta_post_len;
+                    m.ordinal = c->ordinal;
+                    c->suf_cache = reader_term_suffix(r, c->ordinal, &m,
+                                                      &c->suf_nb, &s->metrics);
+                    if (!c->suf_cache) {
+                        suffix_ok = 0;
+                        break;
+                    }
+                }
+                if (c->blk_idx >= c->suf_nb) {
                     suffix_ok = 0;
                     break;
                 }
-                ub_rem += c->idf * (double)suf[c->blk_idx];
+                ub_rem += c->idf * (double)c->suf_cache[c->blk_idx];
             }
             if (suffix_ok && ub_rem <= theta)
                 break;
@@ -1770,7 +1931,8 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
          * cursor's remaining block range [cand, last_doc] scores at
          * most idf_v*block_norm_v + sum of other terms' suffix maxima.
          * If that bound cannot beat theta, skip the block undecoded. */
-        if (n_hits >= k && victim_lb != UINT32_MAX) {
+        if (n_hits >= k && victim_lb != UINT32_MAX &&
+            !s->cursors[victim_lb].decoded) {
             cursor_t *vc = &s->cursors[victim_lb];
             double ub_range = vc->idf * (double)vc->block_max_norm;
             for (uint32_t ci = 0; ci < s->n_cursors; ci++) {
@@ -1824,16 +1986,17 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
 
         /* exact scoring pass for cand */
         double score = 0.0;
+        double cand_k = bm25_k(cand_len, avg_len);
         int all = 1;
         for (uint32_t ci = 0; ci < s->n_cursors; ci++) {
             cursor_t *c = &s->cursors[ci];
-            while (c->active && cursor_cur_doc(r, c) < cand)
-                cursor_advance_posting(r, c);
+            if (c->active)
+                cursor_seek_to(r, c, cand);
             if (!c->active || cursor_cur_doc(r, c) != cand) {
                 all = 0;
                 break;
             }
-            score += bm25_score(c->idf, c->tfs[c->pos], cand_len, avg_len);
+            score += bm25_with_k(c->idf, c->tfs[c->pos], cand_k);
         }
         if (all) {
             s->metrics.docs_scored++;
@@ -1926,7 +2089,75 @@ static int decode_doc_occs(const pidx_reader *r, const term_meta_t *meta,
         const uint8_t *p = hdr + hdr_len;
         const uint8_t *pend = p + payload_len;
         if (docid >= first && docid <= last) {
-            if (r->version >= 3) {
+            if (r->version >= 4) {
+                const uint8_t *ep = p;
+                const uint8_t *eend = p + entry_len;
+                uint32_t gaps[PX_POST_BLOCK];
+                uint32_t tfs_tmp[PX_POST_BLOCK];
+                uint32_t npos_arr[PX_POST_BLOCK];
+                size_t used = unpack_for(ep, eend, n ? n - 1 : 0, gaps);
+                if (!used)
+                    return -1;
+                ep += used;
+                used = unpack_for(ep, eend, n, tfs_tmp);
+                if (!used)
+                    return -1;
+                ep += used;
+                used = unpack_for(ep, eend, n, npos_arr);
+                if (!used)
+                    return -1;
+                int target = -1;
+                uint32_t docv = first;
+                if (n && docv == docid)
+                    target = 0;
+                for (uint32_t i2 = 1; i2 < n; i2++) {
+                    docv += gaps[i2 - 1];
+                    if (docv == docid)
+                        target = (int)i2;
+                    else if (docv > docid)
+                        break;
+                }
+                if (target < 0)
+                    return 0;
+                uint32_t total_occ = 0;
+                for (uint32_t i2 = 0; i2 < n; i2++)
+                    total_occ += npos_arr[i2];
+                uint32_t *seqd = (uint32_t *)malloc(
+                    (total_occ ? total_occ : 1) * sizeof(uint32_t));
+                uint32_t *lined = (uint32_t *)malloc(
+                    (total_occ ? total_occ : 1) * sizeof(uint32_t));
+                if (!seqd || !lined) {
+                    free(seqd);
+                    free(lined);
+                    return -1;
+                }
+                const uint8_t *op = p + entry_len;
+                const uint8_t *oend = pend;
+                size_t u1 = unpack_for(op, oend, total_occ, seqd);
+                size_t u2 = u1 ? unpack_for(op + u1, oend, total_occ, lined) : 0;
+                if (!u1 || !u2) {
+                    free(seqd);
+                    free(lined);
+                    return -1;
+                }
+                uint32_t base_idx = 0;
+                for (int eidx = 0; eidx < target; eidx++)
+                    base_idx += npos_arr[eidx];
+                uint64_t seq = 0, line = 0;
+                for (uint32_t x = 0; x < npos_arr[target]; x++) {
+                    seq += seqd[base_idx + x];
+                    line += lined[base_idx + x];
+                    if (seqs_out && *n_out < cap)
+                        seqs_out[*n_out] = (uint32_t)seq;
+                    if (lines_out && *n_out < cap)
+                        lines_out[*n_out] = (uint32_t)line;
+                    (*n_out)++;
+                }
+                free(seqd);
+                free(lined);
+                return 1;
+            }
+            if (r->version == 3) {
                 /* entries first, then the occ stream */
                 const uint8_t *ep = p;
                 const uint8_t *eend = p + entry_len;
@@ -2402,35 +2633,34 @@ static int merge_flush_block(merge_ctx_t *ctx) {
     }
     px_buf_t block = {0};
     px_buf_t occbuf = {0};
-    uint64_t prev_doc = 0;
-    for (uint32_t i = 0; i < ctx->n; i++) {
-        uint8_t vb[10];
-        size_t vn = px_varint_put(vb, ctx->docs[i] - prev_doc);
-        prev_doc = ctx->docs[i];
-        if (px_buf_push(&block, vb, vn) != 0)
-            ctx->err = 1;
-        vn = px_varint_put(vb, ctx->tfs[i]);
-        if (px_buf_push(&block, vb, vn) != 0)
-            ctx->err = 1;
-        vn = px_varint_put(vb, ctx->line_n[i]);
-        if (px_buf_push(&block, vb, vn) != 0)
-            ctx->err = 1;
-        uint64_t prev_line = 0;
-        uint64_t prev_seq = 0;
-        for (uint32_t li = 0; li < ctx->line_n[i]; li++) {
-            uint32_t seq = ctx->seqs[ctx->line_off[i] + li];
-            uint32_t line = ctx->lines[ctx->line_off[i] + li];
-            vn = px_varint_put(vb, seq - prev_seq);
-            prev_seq = seq;
-            if (px_buf_push(&occbuf, vb, vn) != 0)
-                ctx->err = 1;
-            vn = px_varint_put(vb, line - prev_line);
-            prev_line = line;
-            if (px_buf_push(&occbuf, vb, vn) != 0)
-                ctx->err = 1;
+    {
+        uint32_t gaps[PX_POST_BLOCK];
+        uint32_t noccs[PX_POST_BLOCK];
+        uint32_t *seqd = ctx->seqs;
+        uint32_t *lined = ctx->lines;
+        for (uint32_t i = 1; i < ctx->n; i++)
+            gaps[i - 1] = ctx->docs[i] - ctx->docs[i - 1];
+        for (uint32_t i = 0; i < ctx->n; i++)
+            noccs[i] = ctx->line_n[i];
+        /* accumulator holds absolute seq/line; convert in place to
+         * per-posting deltas (accumulator resets after flush). */
+        for (uint32_t i = 0; i < ctx->n; i++) {
+            uint32_t prev_line = 0, prev_seq = 0;
+            for (uint32_t li = 0; li < ctx->line_n[i]; li++) {
+                uint32_t idx = ctx->line_off[i] + li;
+                uint32_t seq = seqd[idx], line = lined[idx];
+                seqd[idx] = seq - prev_seq;
+                prev_seq = seq;
+                lined[idx] = line - prev_line;
+                prev_line = line;
+            }
         }
-        if (ctx->err)
-            break;
+        if (pack_for(gaps, ctx->n ? ctx->n - 1 : 0, &block) != 0 ||
+            pack_for(ctx->tfs, ctx->n, &block) != 0 ||
+            pack_for(noccs, ctx->n, &block) != 0 ||
+            pack_for(seqd, ctx->n_lines_total, &occbuf) != 0 ||
+            pack_for(lined, ctx->n_lines_total, &occbuf) != 0)
+            ctx->err = 1;
     }
     if (!ctx->err) {
         uint8_t hdr[PX_POST_HDR3];
@@ -2488,7 +2718,79 @@ static int merge_feed_term(merge_ctx_t *ctx, pidx_reader *r,
     while (off + hdr_len <= end) {
         const uint8_t *hdr = r->base + off;
         uint32_t n, payload_len;
-        if (r->version >= 3) {
+        if (r->version >= 4) {
+            n = px_get_u32le(hdr + 8);
+            uint32_t entry_len4 = px_get_u32le(hdr + 12);
+            uint32_t occ_len4 = px_get_u32le(hdr + 16);
+            uint32_t first4 = px_get_u32le(hdr + 20);
+            payload_len = entry_len4 + occ_len4;
+            const uint8_t *ep = hdr + hdr_len;
+            const uint8_t *eend = ep + entry_len4;
+            uint32_t gaps4[PX_POST_BLOCK];
+            uint32_t tfs4[PX_POST_BLOCK];
+            uint32_t noccs4[PX_POST_BLOCK];
+            size_t used = unpack_for(ep, eend, n ? n - 1 : 0, gaps4);
+            if (!used)
+                return -1;
+            ep += used;
+            used = unpack_for(ep, eend, n, tfs4);
+            if (!used)
+                return -1;
+            ep += used;
+            used = unpack_for(ep, eend, n, noccs4);
+            if (!used)
+                return -1;
+            uint32_t total_occ4 = 0;
+            for (uint32_t i2 = 0; i2 < n; i2++)
+                total_occ4 += noccs4[i2];
+            uint32_t *seqd4 = (uint32_t *)malloc(
+                (total_occ4 ? total_occ4 : 1) * sizeof(uint32_t));
+            uint32_t *lined4 = (uint32_t *)malloc(
+                (total_occ4 ? total_occ4 : 1) * sizeof(uint32_t));
+            if (!seqd4 || !lined4) {
+                free(seqd4);
+                free(lined4);
+                return -1;
+            }
+            const uint8_t *op = hdr + hdr_len + entry_len4;
+            const uint8_t *oend = op + occ_len4;
+            size_t u1 = unpack_for(op, oend, total_occ4, seqd4);
+            size_t u2 = u1 ? unpack_for(op + u1, oend, total_occ4, lined4) : 0;
+            if (!u1 || !u2) {
+                free(seqd4);
+                free(lined4);
+                return -1;
+            }
+            uint32_t docv = first4;
+            uint32_t base_idx = 0;
+            int bad = 0;
+            for (uint32_t i2 = 0; i2 < n && !bad; i2++) {
+                if (i2 > 0)
+                    docv += gaps4[i2 - 1];
+                uint64_t seq = 0, line = 0;
+                uint32_t kept = 0;
+                for (uint32_t x = 0; x < noccs4[i2]; x++) {
+                    seq += seqd4[base_idx + x];
+                    line += lined4[base_idx + x];
+                    if (kept < PX_OCC_STORE_CAP) {
+                        seqs_tmp[kept] = (uint32_t)seq;
+                        lines_tmp[kept] = (uint32_t)line;
+                        kept++;
+                    }
+                }
+                base_idx += noccs4[i2];
+                if (merge_add_posting(ctx, docv, tfs4[i2], seqs_tmp, lines_tmp,
+                                      kept) != 0)
+                    bad = 1;
+            }
+            free(seqd4);
+            free(lined4);
+            if (bad)
+                return -1;
+            off += hdr_len + payload_len;
+            continue;
+        }
+        if (r->version == 3) {
             n = px_get_u32le(hdr + 8);
             uint32_t entry_len = px_get_u32le(hdr + 12);
             payload_len = entry_len + px_get_u32le(hdr + 16);
