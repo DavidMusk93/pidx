@@ -13,14 +13,14 @@ trailing CRC32C, mmap reader with zero hot-path allocation.
                           |
                           v
 +--------------------------------------------------------------+
-| one .pidx file: STRN | DOCS | POST | TERM | directory | CRC  |
-| postings delta-varint, 128-doc blocks with score bounds      |
+| one .pidx file: STRN | DOCS | POST | POSI | TERM | dir | CRC  |
+| 64-posting blocks, FOR-packed, one score bound per block    |
 +--------------------------------------------------------------+
                           |
                           v
 +--------------------------------------------------------------+
-| reader (mmap): term block binary search, BM25 top-k with     |
-| block-max pruning + per-term suffix-max early termination    |
+| reader (mmap): term-block binary search, BM25 top-k, driver- |
+| based AND, header-only block skipping on single-term paths   |
 +--------------------------------------------------------------+
 ```
 
@@ -35,18 +35,62 @@ Highlights:
   contains the token necessarily contains every one of its views, so
   re-requiring or re-scoring them can only add posting work (v0.23.0).
 - **Bounded-query top-k.** Posting blocks carry a precomputed
-  `max tf-norm` bound; single-term queries skip blocks header-only, and
-  multi-term queries prune with block-max upper bounds and terminate
-  early via per-term suffix maxima built once at open.
-- **Positions included.** Each posting stores up to 64 line numbers
-  (delta-varint), so hit snippets and `term → lines in doc` lookups are
-  index-resident.
+  `max tf-norm` bound. Single-term queries skip blocks header-only
+  (71–83 % of blocks on the comparison corpus); multi-term queries drive
+  the AND from the rarest list and skip whole blocks of the others by
+  header. Two measured non-features: block-max WAND (0.5 % of AND
+  candidates are skippable by that bound) and a per-driver-block suffix
+  bound (8 % slower) — both removed rather than kept as folklore.
+- **Positions included.** Each posting stores up to 16 occurrences as
+  (token sequence, line) pairs, FOR-packed in a separate POSI section, so
+  hit snippets and `term → lines in doc` lookups are index-resident.
 - **Doc store payloads.** Per-doc path + caller payload (e.g. line
   previews) stored verbatim in the same file; readers get zero-copy
   slices into the mapping.
 - **Companion graph sidecar.** `pgraph` (CSR + CSC, same format family,
   shared docid space) serves import/call/co-change adjacency. See
   [`docs/graph.md`](docs/graph.md) for why it is a separate library.
+
+## How it compares (aligned, oracle-gated)
+
+Comparison is treated as a contract, not two stopwatches: both arms must
+resolve the same raw-token term set and agree on `df` per term before any
+latency ratio is emitted (`bench/compare/run_compare.py`), the pidx arm must
+match an exhaustive reference scan on every query
+(`pidx_search_reference`, docids *and* float scores), and memory is measured
+with both arms streaming the corpus (`make build-mem`, `PIDX_BUILD_ONLY=1`).
+
+Host `benchmark-host`, gcc 12.2.0 `-O3`, tantivy 0.22.1 (1 writer thread),
+20 000 docs / 69 MB synthetic code-like corpus, 3 rounds × 1 000 iterations,
+3 repeats, medians.
+
+| Query class | pidx | tantivy | ratio |
+| --- | ---: | ---: | ---: |
+| single token, df 6.6 k (`term_99`) | 40.5 µs | 78.5 µs | **1.94× faster** |
+| single token, df 6.6 k (`term100`) | 42.4 µs | 74.0 µs | 1.7× |
+| single token, df 15.6 k (`term_3`) | 52.8 µs | 156.9 µs | **2.97× faster** |
+| single token, df 6.6 k (`term_999`) | 34.2 µs | 74.9 µs | **2.19× faster** |
+| two-token AND (2 200 hits) | 246–262 µs | 267–292 µs | parity (ratio withheld: the Rust arm failed the stability gate on one repeat) |
+
+| Index / build | pidx | tantivy | ratio |
+| --- | ---: | ---: | ---: |
+| index size | 31.0 MB | 22.1 MB | **1.40× larger** |
+| build wall time | 5.4–5.8 s | 9.0–10.4 s | 0.55× |
+| build peak RSS | 55.8 MiB | 80.8 MiB | 0.69× |
+
+Where we trail, and why, is stated as a cost model rather than a claim:
+[`docs/cost-model.md`](docs/cost-model.md) derives the information-theoretic
+bound for this data (14.8 MiB for the postings, i.e. 14.9 bits per posting)
+and shows the artifact spends 1.96× that — POSI stores a line number that is a
+function of the token sequence, and POST is block-uniform FOR rather than
+entropy-coded. Closing that gap is roadmap item A5.
+
+Reproduce: `make compare` (aligned latency + recall), `make build-mem`
+(streaming build footprint), `make cost-model` (bytes vs bound).
+
+Not claimed: no ratio across a declared semantics change, no ratio from an arm
+that fails the stability gate, and no claim that the achieved bits are optimal —
+only that the remaining gap is accounted for.
 
 ## Quick start
 

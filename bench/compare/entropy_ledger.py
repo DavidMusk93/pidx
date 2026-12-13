@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """Byte ledger + entropy audit for the pidx comparison corpus.
 
+SUPERSEDED by `make cost-model` (bench/compare/cost_model.c): this script
+re-tokenizes the whole corpus in Python at O(tokens) and rebuilds an
+in-memory inverted index, so it takes minutes and hundreds of MB. The cost
+model derives the same kind of ledger from the shipped index in seconds,
+which also removes the risk of a second tokenizer drifting from the engine.
+Kept only as a cross-check for small corpora.
+
 Tokenizes exactly like pidx (full/snake/camel lowercase views,
 first-16 occs stored per posting), then measures per-stream:
   - varint bytes (current v3 encoding)

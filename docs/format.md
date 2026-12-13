@@ -83,7 +83,8 @@ dropped from the output and no DELE section is written. Docids are
 never renumbered — deleted docs keep their DOCS entries.
 
 Open is lean by default: no CRC scan and no term-directory walk at
-open (the directory builds lazily on first lookup, suffix maxima
+open (the directory builds lazily on first lookup; the multi-term path
+drives from the rarest posting list and needs no per-term suffix maxima
 lazily per term). Pass `PIDX_OPEN_VERIFY_CRC` to verify on open;
 CLI `verify` does exactly that.
 

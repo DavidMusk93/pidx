@@ -87,6 +87,13 @@ build/pidx-build-only: bench/compare/build_only.c build/libpidx.a
 
 build-mem: build/pidx-build-only
 
+# Information-theoretic cost model of a built index (what the file spends vs
+# the data's own entropy).
+build/pidx-cost-model: bench/compare/cost_model.c build/libpidx.a
+	$(CC) $(CFLAGS) $(INC) bench/compare/cost_model.c build/libpidx.a -lm -o $@
+
+cost-model: build/pidx-cost-model
+
 bench: build/pidx-bench
 	@mkdir -p docs/reports
 	./build/pidx-bench docs/reports/benchmark-receipt.json

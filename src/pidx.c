@@ -2600,6 +2600,144 @@ int pidx_term_blocks(pidx_reader *r, const char *term, pidx_block_info *out,
     return nb > cap ? PIDX_ERR_NOMEM : PIDX_OK;
 }
 
+/* Information-theoretic accounting for one built index. Every number is
+ * derived from the shipped artifact, so the cost model cannot drift from
+ * the encoder: sections give the bytes actually spent, the term directory
+ * gives df per term, and the packed postings give tf and occurrence counts.
+ *
+ * Ideal bits are computed from the data's own combinatorics:
+ *   docid  log2 C(N, df)            a doc set is one of C(N, df) choices
+ *   tf     df * H(tf | term)        empirical entropy per term
+ *   occ    sum log2 C(L, k)         k stored occurrences among L doc tokens
+ * The occurrence bound prices one position per occurrence; the format
+ * currently stores a token sequence *and* a line number per occurrence. */
+static double log2_choose(uint64_t n, uint64_t k) {
+    if (k > n)
+        return 0.0;
+    double v = lgamma((double)n + 1.0) - lgamma((double)k + 1.0) -
+               lgamma((double)(n - k) + 1.0);
+    return v / log(2.0);
+}
+
+int pidx_cost_model(const char *path, pidx_cost_model_t *out) {
+    if (!path || !out)
+        return PIDX_ERR_ARG;
+    memset(out, 0, sizeof *out);
+    int err = 0;
+    pidx_reader *r = pidx_open(path, 0, &err);
+    if (!r)
+        return err ? err : PIDX_ERR_IO;
+    int rc = PIDX_OK;
+    uint64_t n_docs = r->doc_count;
+    if (ensure_term_index(r) != 0 || ensure_doc_lens(r) != 0) {
+        rc = PIDX_ERR_FORMAT;
+        goto done;
+    }
+    {
+        static const char *names[] = {"STRN", "DOCS", "POST", "POSI", "TERM"};
+        uint64_t *slots[] = {&out->strn_bytes, &out->docs_bytes, &out->post_bytes,
+                             &out->posi_bytes, &out->term_bytes};
+        for (int i = 0; i < 5; i++) {
+            const px_section_t *sec = reader_section(r, names[i]);
+            if (sec)
+                *slots[i] = sec->len;
+        }
+    }
+    uint32_t *tf_hist = (uint32_t *)calloc(4096, sizeof(uint32_t));
+    uint32_t *docs = (uint32_t *)malloc(sizeof(uint32_t) * PX_POST_BLOCK);
+    uint32_t *tfs = (uint32_t *)malloc(sizeof(uint32_t) * PX_POST_BLOCK);
+    uint32_t *noccs = (uint32_t *)malloc(sizeof(uint32_t) * PX_POST_BLOCK);
+    char term_buf[PX_TERM_MAX + 1];
+    if (!tf_hist || !docs || !tfs || !noccs) {
+        rc = PIDX_ERR_NOMEM;
+        goto done_free;
+    }
+    for (uint32_t bi = 0; bi < r->n_blocks && rc == PIDX_OK; bi++) {
+        uint64_t boff = r->block_offs[bi];
+        uint32_t first_len = px_get_u32le(r->base + boff);
+        uint32_t n_entries = px_get_u32le(r->base + boff + 4 + first_len);
+        for (uint32_t x = 0; x < n_entries; x++) {
+            term_meta_t meta;
+            uint32_t tlen = 0;
+            if (decode_term_block_entry(r, (uint32_t)boff, x, term_buf, &tlen,
+                                        &meta) != 0) {
+                rc = PIDX_ERR_FORMAT;
+                break;
+            }
+            out->terms++;
+            out->postings += meta.df;
+            out->docid_bits += (uint64_t)log2_choose(n_docs, meta.df);
+            memset(tf_hist, 0, 4096 * sizeof(uint32_t));
+            uint64_t occ_over = 0;
+            if (meta.inline_postings) {
+                uint32_t got = 0;
+                if (inline_scan(r, &meta, docs, tfs, noccs, UINT32_MAX, NULL,
+                                NULL, 0, &got) != 0) {
+                    rc = PIDX_ERR_FORMAT;
+                    break;
+                }
+                for (uint32_t i = 0; i < got; i++) {
+                    tf_hist[tfs[i] < 4096 ? tfs[i] : 4095]++;
+                    uint32_t L = r->doc_lens[docs[i]];
+                    occ_over += (uint64_t)log2_choose(L, noccs[i]);
+                    out->occ_pairs += noccs[i];
+                }
+            } else {
+                uint64_t off = meta.post_off;
+                uint64_t end = meta.post_off + meta.post_len;
+                while (off + PX_POST_HDR <= end) {
+                    const uint8_t *p = r->base + off;
+                    uint32_t n = px_get_u32le(p + 8);
+                    uint32_t entry_len = px_get_u32le(p + 12);
+                    uint32_t first = px_get_u32le(p + 20);
+                    const uint8_t *ep = p + PX_POST_HDR;
+                    const uint8_t *eend = ep + entry_len;
+                    uint32_t gaps[PX_POST_BLOCK];
+                    /* payload streams in order: gaps, tfs, noccs */
+                    size_t u1 = unpack_for(ep, eend, n ? n - 1 : 0, gaps);
+                    size_t u2 = u1 ? unpack_for(ep + u1, eend, n, tfs) : 0;
+                    if (!u1 || !u2 ||
+                        !unpack_for(ep + u1 + u2, eend, n, noccs)) {
+                        rc = PIDX_ERR_FORMAT;
+                        break;
+                    }
+                    uint32_t doc = first;
+                    for (uint32_t i = 0; i < n; i++) {
+                        if (i)
+                            doc += gaps[i - 1];
+                        tf_hist[tfs[i] < 4096 ? tfs[i] : 4095]++;
+                        uint32_t L = r->doc_lens[doc];
+                        occ_over += (uint64_t)log2_choose(L, noccs[i]);
+                        out->occ_pairs += noccs[i];
+                    }
+                    off += PX_POST_HDR + entry_len;
+                }
+            }
+            /* tf entropy for this term */
+            double bits = 0.0;
+            uint64_t total = 0;
+            for (uint32_t i = 0; i < 4096; i++)
+                total += tf_hist[i];
+            for (uint32_t i = 0; i < 4096; i++) {
+                if (!tf_hist[i])
+                    continue;
+                double p = (double)tf_hist[i] / (double)total;
+                bits += -(double)tf_hist[i] * (log(p) / log(2.0));
+            }
+            out->tf_bits += (uint64_t)bits;
+            out->occ_bits += occ_over;
+        }
+    }
+done_free:
+    free(tf_hist);
+    free(docs);
+    free(tfs);
+    free(noccs);
+done:
+    pidx_close(r);
+    return rc;
+}
+
 /* Exhaustive reference scan: the correctness oracle for the ranked
  * path, never a serving path. It decodes every posting of every
  * resolved term, accumulates the same BM25 sum for each doc that

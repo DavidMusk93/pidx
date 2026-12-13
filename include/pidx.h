@@ -136,6 +136,27 @@ typedef struct {
 int pidx_term_blocks(pidx_reader *r, const char *term, pidx_block_info *out,
                      uint32_t cap, uint32_t *n_out);
 
+/* Information-theoretic accounting for a built index (diagnostic).
+ * Section byte counts are what the file spends; ideal bits are derived
+ * from the data itself, so the gap is encoding overhead, not opinion. */
+typedef struct {
+    uint64_t terms;
+    uint64_t postings;
+    uint64_t occ_pairs;
+    uint64_t docid_bits; /* sum term log2 C(N, df) */
+    uint64_t tf_bits;    /* sum term df * H(tf | term) */
+    uint64_t occ_bits;   /* sum posting log2 C(L, k) */
+    uint64_t post_bytes;
+    uint64_t posi_bytes;
+    uint64_t term_bytes;
+    uint64_t docs_bytes;
+    uint64_t strn_bytes;
+} pidx_cost_model_t;
+
+/* Fill *out from the index at `path`. Reuses the reader's own decoders, so
+ * the model cannot drift from the encoder. Diagnostic use only. */
+int pidx_cost_model(const char *path, pidx_cost_model_t *out);
+
 /* Exhaustive reference scan for the ranked path: same tokenizer, idf and
  * BM25 terms as pidx_search, but every posting is decoded, every doc that
  * matches all terms is scored, and no block skipping / theta early exit /
