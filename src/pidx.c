@@ -286,13 +286,35 @@ typedef struct {
     uint32_t n_lines;
 } bposting_t;
 
+/* One 64-posting block under assembly: raw entries plus their occurrence
+ * pairs. Deltas and bit-packing happen exactly once, when the block closes,
+ * so no per-posting structure survives a full block. */
+typedef struct {
+    uint32_t docs[PX_POST_BLOCK];
+    uint32_t tfs[PX_POST_BLOCK];
+    uint32_t noccs[PX_POST_BLOCK];
+    uint32_t occ_off[PX_POST_BLOCK];
+    uint32_t seqs[PX_POST_BLOCK * PX_OCC_STORE_CAP];
+    uint32_t lines[PX_POST_BLOCK * PX_OCC_STORE_CAP];
+    uint32_t n;
+    uint32_t occ_n;
+} bblk_t;
+
 typedef struct {
     char *term;
     uint32_t len;
     uint64_t hash;
-    bposting_t *posts;
-    uint32_t n_posts;
-    uint32_t cap_posts;
+    uint32_t df;
+    /* Terms below the inline threshold keep raw postings: the inline stream
+     * is a different encoding and needs the whole list. Bounded by
+     * PX_INLINE_MAX postings per term. */
+    bposting_t *small;
+    /* Block mode: the exact POST/POSI bytes of this term, in block order.
+     * Held instead of 32-byte posting structs, so builder memory is the
+     * encoded index size rather than the posting count. */
+    px_buf_t posts;
+    px_buf_t occs;
+    bblk_t *blk;
 } bterm_t;
 
 typedef struct {
@@ -361,36 +383,178 @@ static void *builder_arena_alloc(pidx_builder *b, size_t bytes) {
     return p;
 }
 
+/* Close the block under assembly: pack gaps/tfs/noccs and the occurrence
+ * deltas, then append header+payload to the term's POST bytes and the
+ * occurrence bytes to its POSI bytes. max_norm is left zero here and
+ * patched by builder_patch_bounds() once the corpus average length is
+ * known; max_tf is exact now. */
+static int bt_flush_block(bterm_t *t) {
+    bblk_t *k = t->blk;
+    if (!k || k->n == 0)
+        return PIDX_OK;
+    px_buf_t block = {0};
+    px_buf_t occbuf = {0};
+    int rc = PIDX_ERR_NOMEM;
+    uint32_t gaps[PX_POST_BLOCK];
+    uint32_t seqd[PX_POST_BLOCK * PX_OCC_STORE_CAP];
+    uint32_t lined[PX_POST_BLOCK * PX_OCC_STORE_CAP];
+    uint32_t n_occ = 0;
+    uint32_t block_max_tf = 0;
+    for (uint32_t i = 1; i < k->n; i++)
+        gaps[i - 1] = k->docs[i] - k->docs[i - 1];
+    for (uint32_t i = 0; i < k->n; i++) {
+        if (k->tfs[i] > block_max_tf)
+            block_max_tf = k->tfs[i];
+        uint32_t prev_seq = 0, prev_line = 0;
+        for (uint32_t li = 0; li < k->noccs[i]; li++) {
+            uint32_t at = k->occ_off[i] + li;
+            uint32_t seq = k->seqs[at], line = k->lines[at];
+            seqd[n_occ] = seq - prev_seq;
+            lined[n_occ] = line - prev_line;
+            prev_seq = seq;
+            prev_line = line;
+            n_occ++;
+        }
+    }
+    if (pack_for(gaps, k->n - 1, &block) != 0 ||
+        pack_for(k->tfs, k->n, &block) != 0 ||
+        pack_for(k->noccs, k->n, &block) != 0 ||
+        pack_for(seqd, n_occ, &occbuf) != 0 ||
+        pack_for(lined, n_occ, &occbuf) != 0)
+        goto done;
+    {
+        uint8_t hdr[PX_POST_HDR];
+        px_put_u32le(hdr + 0, block_max_tf);
+        px_put_u32le(hdr + 4, 0u); /* max_norm patched at finish */
+        px_put_u32le(hdr + 8, k->n);
+        px_put_u32le(hdr + 12, (uint32_t)block.len);
+        px_put_u32le(hdr + 16, (uint32_t)occbuf.len);
+        px_put_u32le(hdr + 20, k->docs[0]);
+        px_put_u32le(hdr + 24, k->docs[k->n - 1]);
+        if (px_buf_push(&t->posts, hdr, sizeof hdr) != 0 ||
+            px_buf_push(&t->posts, block.data, block.len) != 0)
+            goto done;
+        if (occbuf.len && px_buf_push(&t->occs, occbuf.data, occbuf.len) != 0)
+            goto done;
+    }
+    rc = PIDX_OK;
+    k->n = 0;
+    k->occ_n = 0;
+done:
+    px_buf_free(&block);
+    px_buf_free(&occbuf);
+    return rc;
+}
+
+static int bt_blk_add(bterm_t *t, uint32_t docid, uint32_t tf,
+                      const uint32_t *seqs, const uint32_t *lines,
+                      uint32_t n_lines) {
+    bblk_t *k = t->blk;
+    k->docs[k->n] = docid;
+    k->tfs[k->n] = tf;
+    k->noccs[k->n] = n_lines;
+    k->occ_off[k->n] = k->occ_n;
+    k->n++;
+    if (n_lines) {
+        if (k->occ_n + n_lines > PX_POST_BLOCK * PX_OCC_STORE_CAP)
+            return PIDX_ERR_TOO_LARGE;
+        memcpy(k->seqs + k->occ_n, seqs, (size_t)n_lines * sizeof(uint32_t));
+        memcpy(k->lines + k->occ_n, lines, (size_t)n_lines * sizeof(uint32_t));
+        k->occ_n += n_lines;
+    }
+    return PIDX_OK;
+}
+
 static int bterm_push_posting(pidx_builder *b, bterm_t *t, uint32_t docid,
                               uint32_t tf,
                               const uint32_t *seqs, const uint32_t *lines,
                               uint32_t n_lines) {
-    if (t->n_posts == t->cap_posts) {
-        uint32_t cap = t->cap_posts ? t->cap_posts * 2 : 4;
-        bposting_t *p = (bposting_t *)realloc(t->posts, cap * sizeof *p);
-        if (!p)
-            return PIDX_ERR_NOMEM;
-        t->posts = p;
-        t->cap_posts = cap;
+    if (t->df < PX_INLINE_MAX) {
+        if (!t->small) {
+            t->small = (bposting_t *)calloc(PX_INLINE_MAX, sizeof *t->small);
+            if (!t->small)
+                return PIDX_ERR_NOMEM;
+        }
+        bposting_t *p = &t->small[t->df];
+        p->docid = docid;
+        p->tf = tf;
+        p->n_lines = n_lines;
+        p->lines = NULL;
+        p->seqs = NULL;
+        if (n_lines) {
+            uint32_t *pool = (uint32_t *)builder_arena_alloc(
+                b, (size_t)n_lines * 2 * sizeof(uint32_t));
+            if (!pool)
+                return PIDX_ERR_NOMEM;
+            p->lines = pool;
+            p->seqs = pool + n_lines;
+            memcpy(p->lines, lines, (size_t)n_lines * sizeof(uint32_t));
+            memcpy(p->seqs, seqs, (size_t)n_lines * sizeof(uint32_t));
+        }
+        t->df++;
+        return PIDX_OK;
     }
-    bposting_t *post = &t->posts[t->n_posts++];
-    post->docid = docid;
-    post->tf = tf;
-    post->n_lines = n_lines;
-    post->lines = NULL;
-    post->seqs = NULL;
-    if (n_lines) {
-        /* one arena block for both arrays (lines then seqs) */
-        uint32_t *pool = (uint32_t *)builder_arena_alloc(
-            b, (size_t)n_lines * 2 * sizeof(uint32_t));
-        if (!pool)
+    if (!t->blk) {
+        /* Crossing the inline threshold: this term is block-encoded from
+         * now on, so the bounded raw list becomes the first blocks. */
+        t->blk = (bblk_t *)calloc(1, sizeof *t->blk);
+        if (!t->blk)
             return PIDX_ERR_NOMEM;
-        post->lines = pool;
-        post->seqs = pool + n_lines;
-        memcpy(post->lines, lines, n_lines * sizeof(uint32_t));
-        memcpy(post->seqs, seqs, n_lines * sizeof(uint32_t));
+        for (uint32_t i = 0; i < PX_INLINE_MAX; i++) {
+            bposting_t *p = &t->small[i];
+            int rc = bt_blk_add(t, p->docid, p->tf, p->seqs, p->lines,
+                                p->n_lines);
+            if (rc != PIDX_OK)
+                return rc;
+        }
+        free(t->small);
+        t->small = NULL;
     }
-    return PIDX_OK;
+    if (t->blk->n == PX_POST_BLOCK) {
+        int rc = bt_flush_block(t);
+        if (rc != PIDX_OK)
+            return rc;
+    }
+    t->df++;
+    return bt_blk_add(t, docid, tf, seqs, lines, n_lines);
+}
+
+/* Recompute each stored block's score bound now that the corpus average
+ * document length is known. The bound is the block's largest BM25
+ * length-normalized tf, so it has to be derived from the packed entries;
+ * gaps and tfs are the first two streams of the payload. */
+static int builder_patch_bounds(const pidx_builder *b, bterm_t *t) {
+    uint8_t *p = t->posts.data;
+    uint8_t *end = t->posts.data + t->posts.len;
+    while (p && p + PX_POST_HDR <= end) {
+        uint32_t n = px_get_u32le(p + 8);
+        uint32_t entry_len = px_get_u32le(p + 12);
+        uint32_t first = px_get_u32le(p + 20);
+        const uint8_t *ep = p + PX_POST_HDR;
+        const uint8_t *eend = ep + entry_len;
+        uint32_t gaps[PX_POST_BLOCK];
+        uint32_t tfs[PX_POST_BLOCK];
+        size_t used = unpack_for(ep, eend, n ? n - 1 : 0, gaps);
+        if (!used)
+            return -1;
+        if (!unpack_for(ep + used, eend, n, tfs))
+            return -1;
+        float max_norm = 0.0f;
+        uint32_t doc = first;
+        for (uint32_t i = 0; i < n; i++) {
+            if (i)
+                doc += gaps[i - 1];
+            double f = (double)tfs[i];
+            double norm = (f * 2.2) / (f + b->k_scratch[doc - b->docid_base]);
+            if ((float)norm > max_norm)
+                max_norm = (float)norm;
+        }
+        uint32_t bits;
+        memcpy(&bits, &max_norm, 4);
+        px_put_u32le(p + 4, bits);
+        p += PX_POST_HDR + entry_len;
+    }
+    return 0;
 }
 
 static int builder_grow_table(pidx_builder *b) {
@@ -860,8 +1024,11 @@ void pidx_builder_free(pidx_builder *b) {
     if (b->terms) {
         for (uint32_t i = 0; i < b->table_size; i++) {
             if (b->terms[i].term) {
-                /* occ arrays live in the arena (freed below) */
-                free(b->terms[i].posts);
+                /* small-term occ arrays live in the arena (freed below) */
+                free(b->terms[i].small);
+                px_buf_free(&b->terms[i].posts);
+                px_buf_free(&b->terms[i].occs);
+                free(b->terms[i].blk);
                 free(b->terms[i].term);
             }
         }
@@ -974,15 +1141,29 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
             b->k_scratch[d] = 1.2 * (0.25 + 0.75 * dl / avgl_all2);
         }
     }
+    /* Close every term's partial block, then patch the score bounds now
+     * that the average document length is final. */
+    for (uint32_t t = 0; t < n_terms; t++) {
+        bterm_t *term = sorted[t];
+        if (!term->blk)
+            continue;
+        if (bt_flush_block(term) != PIDX_OK)
+            goto done;
+        if (builder_patch_bounds(b, term) != 0)
+            goto done;
+    }
+    uint64_t posi_at = 0;
     for (uint32_t t = 0; t < n_terms; t++) {
         bterm_t *term = sorted[t];
         post_off[t] = px_writer_tell(&w);
-        occ_base[t] = posibuf.len;
-        if (term->n_posts <= PX_INLINE_MAX) {
+        occ_base[t] = posi_at;
+        posi_at += term->occs.len;
+        if (term->df <= PX_INLINE_MAX) {
+            /* Inline stream: raw varint deltas, no block headers. */
             block.len = 0;
-            for (uint32_t x = 0; x < term->n_posts; x++) {
-                bposting_t *post = &term->posts[x];
-                uint32_t prev_doc = x ? term->posts[x - 1].docid : 0;
+            for (uint32_t x = 0; x < term->df; x++) {
+                bposting_t *post = &term->small[x];
+                uint32_t prev_doc = x ? term->small[x - 1].docid : 0;
                 uint8_t vb[10];
                 size_t vn = px_varint_put(vb, post->docid - prev_doc);
                 if (px_buf_push(&block, vb, vn) != 0)
@@ -1005,85 +1186,15 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
                         goto done;
                 }
             }
-            if (px_writer_write(&w, block.data, block.len) != 0)
+            if (block.len &&
+                px_writer_write(&w, block.data, block.len) != 0)
                 goto done;
             post_len[t] = px_writer_tell(&w) - post_off[t];
             continue;
         }
-        uint32_t p = 0;
-        while (p < term->n_posts) {
-            uint32_t chunk = term->n_posts - p;
-            if (chunk > PX_POST_BLOCK)
-                chunk = PX_POST_BLOCK;
-            block.len = 0;
-            occbuf.len = 0;
-            float block_max_norm = 0.0f;
-            uint32_t block_max_tf = 0;
-            /* Block-max bound computed in the single encoding pass
-             * below using the per-doc K table built before this loop. */
-            {
-                /* v4 FOR-bitpacked streams (see pack_for). */
-                uint32_t gaps[PX_POST_BLOCK];
-                uint32_t tfs_arr[PX_POST_BLOCK];
-                uint32_t noccs_arr[PX_POST_BLOCK];
-                uint32_t seqd[PX_POST_BLOCK * PX_OCC_STORE_CAP];
-                uint32_t lined[PX_POST_BLOCK * PX_OCC_STORE_CAP];
-                uint32_t n_occ_total = 0;
-                uint32_t prev_doc = term->posts[p].docid;
-                for (uint32_t x = 0; x < chunk; x++) {
-                    bposting_t *post = &term->posts[p + x];
-                    if (x > 0)
-                        gaps[x - 1] = post->docid - prev_doc;
-                    prev_doc = post->docid;
-                    {
-                        double f = (double)post->tf;
-                        double norm = (f * 2.2) /
-                                      (f + b->k_scratch[post->docid -
-                                                        b->docid_base]);
-                        if ((float)norm > block_max_norm)
-                            block_max_norm = (float)norm;
-                        if (post->tf > block_max_tf)
-                            block_max_tf = post->tf;
-                    }
-                    tfs_arr[x] = post->tf;
-                    noccs_arr[x] = post->n_lines;
-                    uint32_t prev_line = 0, prev_seq = 0;
-                    for (uint32_t li = 0; li < post->n_lines; li++) {
-                        seqd[n_occ_total] = post->seqs[li] - prev_seq;
-                        prev_seq = post->seqs[li];
-                        lined[n_occ_total] = post->lines[li] - prev_line;
-                        prev_line = post->lines[li];
-                        n_occ_total++;
-                    }
-                }
-                if (pack_for(gaps, chunk - 1, &block) != 0 ||
-                    pack_for(tfs_arr, chunk, &block) != 0 ||
-                    pack_for(noccs_arr, chunk, &block) != 0 ||
-                    pack_for(seqd, n_occ_total, &occbuf) != 0 ||
-                    pack_for(lined, n_occ_total, &occbuf) != 0)
-                    goto done;
-            }
-            uint8_t hdr[PX_POST_HDR];
-            {
-                uint32_t norm_bits;
-                memcpy(&norm_bits, &block_max_norm, 4);
-                px_put_u32le(hdr + 0, block_max_tf);
-                px_put_u32le(hdr + 4, norm_bits);
-            }
-            px_put_u32le(hdr + 8, chunk);
-            px_put_u32le(hdr + 12, (uint32_t)block.len);
-            px_put_u32le(hdr + 16, (uint32_t)occbuf.len);
-            px_put_u32le(hdr + 20, term->posts[p].docid);
-            px_put_u32le(hdr + 24, term->posts[p + chunk - 1].docid);
-            if (px_writer_write(&w, hdr, sizeof hdr) != 0 ||
-                px_writer_write(&w, block.data, block.len) != 0)
-                goto done;
-            /* occurrences go to the separate POSI section */
-            if (occbuf.len &&
-                px_buf_push(&posibuf, occbuf.data, occbuf.len) != 0)
-                goto done;
-            p += chunk;
-        }
+        if (term->posts.len &&
+            px_writer_write(&w, term->posts.data, term->posts.len) != 0)
+            goto done;
         post_len[t] = px_writer_tell(&w) - post_off[t];
     }
     secs[n_secs].len = px_writer_tell(&w) - post_start;
@@ -1093,9 +1204,15 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
         goto done;
     secs[n_secs].offset = px_writer_tell(&w);
     memcpy(secs[n_secs].fourcc, "POSI", 4);
-    secs[n_secs].len = posibuf.len;
-    if (px_writer_write(&w, posibuf.data, posibuf.len) != 0)
-        goto done;
+    secs[n_secs].len = posi_at;
+    /* Occurrences stream term by term from the per-term POSI bytes: no
+     * whole-section copy is materialized. */
+    for (uint32_t t = 0; t < n_terms; t++) {
+        bterm_t *term = sorted[t];
+        if (term->occs.len &&
+            px_writer_write(&w, term->occs.data, term->occs.len) != 0)
+            goto done;
+    }
     n_secs++;
 
     if (px_writer_align8(&w) != 0)
@@ -1145,9 +1262,9 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
             eh[0] = (uint8_t)shared;
             eh[1] = (uint8_t)suffix_len;
             uint8_t fx[16];
-            px_put_u32le(fx + 0, term->n_posts <= PX_INLINE_MAX
-                                     ? (term->n_posts | PX_DF_INLINE)
-                                     : term->n_posts);
+            px_put_u32le(fx + 0, term->df <= PX_INLINE_MAX
+                                     ? (term->df | PX_DF_INLINE)
+                                     : term->df);
             px_put_u32le(fx + 4, (uint32_t)post_off[base + x]);
             px_put_u32le(fx + 8, (uint32_t)post_len[base + x]);
             px_put_u32le(fx + 12, (uint32_t)occ_base[base + x]);

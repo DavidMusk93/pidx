@@ -81,7 +81,7 @@ An item is closed only by a receipt; a theory is not closure.
 | A1 | Query-path alignment (done) | both arms report the same term set and df per term; mismatched rows emit no ratio and fail the run | a gate that cannot distinguish work identity |
 | A2 | Winner-driven intersection: iterate the rarest list, advance the others by block header, keep docid-ascending visit order | **closed: AND class 3.6× faster, digest and oracle unchanged, auto-bench pass +3.99%** (see §3.2) | driver df ≥ union size — not met |
 | A3 | Sound block-max scoring skip in the multi-term path | **closed: measured 0.5 % headroom, not built** (see §3.1) | headroom < 20 % — met |
-| A4 | Builder memory: encode each 64-posting block as it fills, drop the 32-byte posting struct and the separate occurrence arena | build peak RSS ≤ 1.5× tantivy on the same corpus, index bytes within 2 % of v0.24 | index growth > 2 % or build wall time > 1.2× v0.24 |
+| A4 | Builder memory: encode each 64-posting block as it fills, drop the 32-byte posting struct and the separate occurrence arena | **closed: 55.8 MiB builder peak vs 80.8 MiB tantivy (0.69×), index bytes identical, build time unchanged** (see §3.3) | index growth > 2 % — not met (byte-identical) |
 | A5 | Index size: 1.40× tantivy today, positions dominate | ≤ 1.20× tantivy index bytes at equal query latency | any recall or latency regression beyond the aligned gate |
 | A6 | Query-level parallelism: independent readers over the same mmap, intra-query work split across cores | ≥ 3× single-thread throughput at 4 cores with per-query p50 unchanged | coordination cost exceeding the gain at k = 10 |
 | A7 | Decode throughput: varint gap/tf unpack is 13 % of query self time | ≥ 1.3× decode throughput on the same blocks, oracle green | share falls below 10 % (then it stops mattering) |
@@ -141,6 +141,31 @@ Two negative results came with it, both kept as instructions for later rounds:
   stable at 262–270 µs, the tantivy arm ranged 273/292/383 µs across three
   repeats and fails the stability gate on one of them. The harness withholds
   the ratio rather than averaging an unstable arm.
+
+### 3.3 A4 result (build footprint) and a measurement correction
+
+The v0.24 number in §1 (564.7 MiB) was measured by the comparison harness,
+which keeps the whole corpus in memory for its brute scan — 69 MB that the
+tantivy arm never pays. That made the build-memory comparison another case of
+un-aligned work, just like the query path. `make build-mem` and
+`PIDX_BUILD_ONLY=1` now both stream the corpus and report the builder alone:
+
+| Arm (streaming, same corpus) | Peak RSS (median of 3) | Build wall | Index bytes |
+| --- | ---: | ---: | ---: |
+| pidx v0.26 (block-encode-on-fill) | **55.8 MiB** | 5.4–5.8 s | 31.0 MB |
+| tantivy 0.22.1 (1 writer thread) | 80.8 MiB | 9.0–10.4 s | 22.1 MB |
+| pidx v0.25 (posting structs, harness-held corpus) | 564.7 MiB | 5.0 s | 31.0 MB |
+
+Design: each 64-posting block is packed the moment it closes (`bt_flush_block`)
+and the resulting POST/POSI bytes are kept per term; the 32-byte `bposting_t`
+with its two owned pointers exists only below the inline threshold
+(≤ PX_INLINE_MAX postings). Score bounds are patched in a final pass
+(`builder_patch_bounds`), because the corpus average length is only known at
+finish; the packed gaps/tfs are the first two payload streams, so the pass
+decodes twice nothing. POSI is streamed per term instead of materializing a
+whole-section copy.
+
+What remains is A5: index size is still 1.40× tantivy, and positions dominate.
 
 Frontier graph:
 

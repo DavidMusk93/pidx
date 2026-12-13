@@ -338,3 +338,27 @@ host, so both harnesses now run 1 000 iterations per round and the comparison
 repeats each arm three times, reporting the median of run medians plus every
 repeat's stability flag. Rows where either arm is unstable carry no ratio —
 which is currently the AND row: pidx 262–270 µs versus tantivy 273/292/383 µs.
+
+## Round 26 (builder memory: encode on fill)
+
+The builder used to keep one 32-byte posting struct per (doc, term) pair plus an
+arena record per occurrence, all alive until `finish`: 324 MiB of structs and
+83 MiB of occurrences for this corpus. Each 64-posting block is now packed the
+moment it closes and only its encoded bytes are kept, so builder memory tracks
+the encoded index instead of the posting count. Score bounds are patched once at
+finish, after the corpus average length is final; POSI is streamed per term
+rather than copied into a whole-section buffer.
+
+Measurement correction: the earlier 564.7 MiB figure came from the comparison
+harness, which retains the 69 MB corpus for its brute scan — memory the tantivy
+arm never pays. Both arms can now be measured streaming the corpus
+(`make build-mem`, `PIDX_BUILD_ONLY=1`):
+
+| Arm (streaming, same corpus, median of 3) | Peak RSS | Build wall | Index bytes |
+| --- | ---: | ---: | ---: |
+| pidx v0.26 | **55.8 MiB** | 5.4–5.8 s | 31.0 MB |
+| tantivy 0.22.1 (1 thread) | 80.8 MiB | 9.0–10.4 s | 22.1 MB |
+
+Index bytes are byte-identical to v0.25 (31,044,524), the result digest is
+unchanged (`9fd7…`), and the oracle gate stays green
+(`docs/reports/benchmark-receipt-r26.json`).

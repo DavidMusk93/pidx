@@ -284,6 +284,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let build_s = t0.elapsed().as_secs_f64();
     let index_bytes = dir_size(&index_dir);
 
+    if std::env::var("PIDX_BUILD_ONLY").is_ok() {
+        let hwm = fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| {
+                s.lines()
+                    .find(|l| l.starts_with("VmHWM:"))
+                    .and_then(|l| l.split_whitespace().nth(1).map(|v| v.to_string()))
+            })
+            .unwrap_or_else(|| "0".to_string());
+        println!(
+            "tantivy-build-only docs={} corpus_bytes={} index_bytes={} build_s={:.3} peak_rss_mib={:.1}",
+            files.len(),
+            files.iter().map(|f| fs::metadata(f).map(|m| m.len()).unwrap_or(0)).sum::<u64>(),
+            index_bytes,
+            build_s,
+            hwm.parse::<f64>().unwrap_or(0.0) / 1024.0
+        );
+        return Ok(());
+    }
+
     let prof = Prof::new();
     let reader = index.reader()?;
     let searcher = reader.searcher();

@@ -80,6 +80,13 @@ build/pidx-wand-probe: bench/compare/wand_probe.c build/libpidx.a
 
 wand-probe: build/pidx-wand-probe
 
+# Build-only footprint probe: streams the corpus so the number is the
+# builder's own peak RSS, not the harness's retained corpus.
+build/pidx-build-only: bench/compare/build_only.c build/libpidx.a
+	$(CC) $(CFLAGS) $(INC) bench/compare/build_only.c build/libpidx.a -lm -o $@
+
+build-mem: build/pidx-build-only
+
 bench: build/pidx-bench
 	@mkdir -p docs/reports
 	./build/pidx-bench docs/reports/benchmark-receipt.json
