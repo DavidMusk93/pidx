@@ -78,12 +78,12 @@
       "cwd": "<workdir>"
     },
     {
-      "id": "candidate-r19",
-      "name": "pidx round 19 (seek hoisted out of candidate loop)",
+      "id": "candidate-r20",
+      "name": "pidx round 20 (dictionary restart points)",
       "kind": "native_binary",
-      "revision": "24b39eef0fdf8e0c7c83c099170e25240ad045af",
+      "revision": "72960ebc5f97c81447525a6b8f5543d202a2dc87",
       "runtime": "gcc 12.2.0 -O3",
-      "executable_sha256": "eaede2a5985b97ac62a95efa1626370cf058c2d6c349a43e34ac01041cdb4922",
+      "executable_sha256": "00e98ad0f2ec6e46328a08156076182a8052d6401cd196210b96de88fa66f9d8",
       "runtime_artifacts": [],
       "argv": [
         "<workdir>/build/pidx-compare",

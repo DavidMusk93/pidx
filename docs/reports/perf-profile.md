@@ -266,3 +266,47 @@ Note on the user's page-oriented direction: with postings already
 in 64-posting blocks and 94% of terms inline, the remaining
 page-pressure is in *decoding*, not in header walking — the next
 lever is byte-level decode cost, not more tiers.
+
+## Round 20 (v0.20.0): flame-graph comparison and dictionary restart points
+
+### Instrumentation
+
+`perf(1)` is unavailable in this container, so a SIGPROF sampler
+(`bench/prof/sampler.c`, and the same logic in Rust inside the
+Tantivy bench) records file-relative PC stacks; `flame.py`
+aggregates them into self/inclusive time — the same data a flame
+graph shows. Both engines are sampled in the identical query phase.
+
+### The comparison (synthetic 20k corpus, query phase)
+
+| Engine | top of the profile |
+| --- | --- |
+| pidx | `pidx_search` 61.8% self (BM25 arithmetic + top-k heap + candidate bookkeeping), `unpack_for` 22.0% self, `cursor_seek_to` 25.1% incl, `cursor_decode` 28.0% incl |
+| Tantivy | `Searcher::search` 100% incl, `TopScoreCollector` 98.4%, `boolean_weight` 98.4%, `Intersection` 61.7% |
+
+Real corpus (923 files) made the difference obvious:
+
+| Engine | top of the profile |
+| --- | --- |
+| pidx | **`decode_term_block_entry` 31.6% self**, `pidx_search` 63.2% self |
+| Tantivy | `Searcher::search` 92.3%, `TopScoreCollector` 53.9% |
+
+Tantivy is a pull-based `DocSet`/`Intersection` iterator with a
+one-pass collector; our cost was concentrated in the front-coded
+**term-dictionary walk** (up to 32 key reconstructions per lookup).
+
+### Fix: restart points in the term dictionary
+
+Every 8th entry now stores a full key and each block carries a
+`u16` restart offset table (2 * 32/8 = 8 bytes per block — the same
+page as the block), so a lookup decodes at most 8 keys.
+
+| Corpus | result |
+| --- | --- |
+| synthetic | **pass +29.07%** (18.91 s -> 14.65 s, p95 1.303 -> 1.127 ms) |
+| real | **pass +16.75% / +13.92%** on two of three repeats (1.116 s -> 0.956 s, p95 0.0430 -> 0.0397); one repeat excluded by the MAD gate (0.1156 > 0.10) because that corpus runs for only ~1 s |
+
+Take-away for the next round: with the dictionary fixed, the profile
+moves back to `pidx_search` self-time (BM25 arithmetic + heap), which
+is where a distinctive design (lookup-table scoring, or a tighter
+top-k structure) has to go next.
