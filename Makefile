@@ -146,6 +146,24 @@ fe-fixture: build/pidx-fixture
 fe-test: fe-fixture
 	node tools/explorer/test_parser.mjs .tmp/fe/fixture.pidx .tmp/fe/fixture.json
 
+# Sample index shipped next to the explorer so the public page demos itself.
+fe-demo: build/pidx-fixture
+	@mkdir -p .tmp/fe
+	./build/pidx-fixture tools/explorer/demo.pidx .tmp/fe/demo.json
+
+# Deploy the explorer behind its systemd unit (served under /pidx).
+FE_ROOT ?= /srv/pidx-explorer
+FE_PORT ?= 8785
+fe-deploy: fe-demo
+	@mkdir -p $(FE_ROOT)
+	cp -r tools/explorer/index.html tools/explorer/styles.css \
+	      tools/explorer/js tools/explorer/serve.py tools/explorer/demo.pidx \
+	      $(FE_ROOT)/
+	systemctl restart pidx-explorer.service
+	@sleep 0.3
+	curl -fsS -o /dev/null -w 'fe: HTTP %{http_code} on /pidx/\n' \
+	      http://127.0.0.1:$(FE_PORT)/pidx/
+
 # Markdown layout gate (flowkit md-lint): tables and declared ASCII graphs in
 # hand-written docs. Generated receipts and auto-bench reports are excluded --
 # they are rendered by their tools and would be overwritten.
@@ -154,7 +172,8 @@ DOCTOOL_DOCS = README.md docs/benchmark.md docs/comparison-tantivy.md \
 	docs/cost-model.md docs/format.md docs/graph.md \
 	docs/plans/roadmap-industry.md docs/reports/perf-profile.md \
 	feedback/README.md feedback/0001-format-explorer-fe.md \
-	feedback/0002-real-corpus-query-gate.md
+	feedback/0002-real-corpus-query-gate.md \
+	feedback/0003-fe-service-and-tunnel.md
 lint-docs:
 	@command -v $(MD_LINT) >/dev/null 2>&1 || { \
 	  echo "md-lint not found: build flowkit's src/md_lint or set MD_LINT=<path>"; \

@@ -12,3 +12,5 @@ bench/compare/auto-bench-baseline.json
 bench/compare/auto-bench-candidate.json
 bench/compare/auto-bench-candidate2.json
 bench/compare/auto-bench-candidate-r*.json
+tools/explorer/demo.pidx
+.tmp/fe/

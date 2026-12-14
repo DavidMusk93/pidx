@@ -268,6 +268,19 @@ function wire() {
         : `CRC32C MISMATCH\nstored   0x${stored.toString(16)}\ncomputed 0x${computed.toString(16)}`,
     );
   });
+  $("btn-demo").addEventListener("click", async () => {
+    const note = $("demo-note");
+    try {
+      const res = await fetch("./demo.pidx", { cache: "no-store" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      load(await res.arrayBuffer(), "sample.pidx");
+      note.hidden = true;
+    } catch (err) {
+      note.hidden = false;
+      note.textContent =
+        `No sample index served here (${err.message}) — open a .pidx file instead.`;
+    }
+  });
   $("btn-theme").addEventListener("click", () => {
     const root = document.documentElement;
     root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";

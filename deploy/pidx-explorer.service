@@ -1,0 +1,16 @@
+# /etc/systemd/system/pidx-explorer.service
+# Static frontend for the pidx format explorer, reachable as
+# https://<deployment-domain>/pidx/ through the Cloudflare Tunnel ingress.
+[Unit]
+Description=pidx Format Explorer Static Service
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/srv/pidx-explorer
+ExecStart=/usr/bin/python3 /srv/pidx-explorer/serve.py --port 8785 --prefix /pidx --root /srv/pidx-explorer
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
