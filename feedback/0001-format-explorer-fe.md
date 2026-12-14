@@ -82,6 +82,13 @@ Three properties make this safe to ship as a second parser:
   engine's own answers (`fixture.c` writes them) instead of against hand-written
   expectations. The test compares docids *and* float scores for six queries,
   including two AND queries.
+- **2026-12-14** — the first fixture only produced inline terms (df ≤ 16), so
+  `make fe-test` passed while the block path was never executed. A smoke run
+  against the 20k-document synthetic index then failed with `for width 132`: the
+  JS used the term's `occ_base` as an absolute offset, while POSI offsets are
+  relative to the POSI section (the C reader adds `posi_off`). The fixture now
+  generates 80 extra documents so `hot` is a block-mode term, and the parity test
+  covers block headers, POSI and LIDX as well.
 - **2026-12-14** — the trace reproduces the engine's algorithm (raw-token query
   terms, single-term block bounds, driver-based AND) and reports the engine's
   counters, so the picture matches what the release actually does rather than a

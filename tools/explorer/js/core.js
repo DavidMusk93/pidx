@@ -305,10 +305,11 @@ export class PidxIndex {
       }
       return out;
     }
+    const posiBase = this.posiSection ? this.posiSection.offset : 0;
     let off = meta.postOff;
     const end = meta.postOff + meta.postLen;
     let blockIdx = 0;
-    let occPos = meta.occBase;
+    let occPos = posiBase + meta.occBase;
     while (off + PX_POST_HDR <= end) {
       const hdr = this.blockHeader(off, blockIdx, meta.df);
       occPos += hdr.occLen;
@@ -318,7 +319,7 @@ export class PidxIndex {
     /* second pass fills docids now that the walk is known-good */
     off = meta.postOff;
     blockIdx = 0;
-    occPos = meta.occBase;
+    occPos = posiBase + meta.occBase;
     while (off + PX_POST_HDR <= end) {
       const hdr = this.blockHeader(off, blockIdx, meta.df);
       const gaps = forStream(v, off + PX_POST_HDR, off + PX_POST_HDR + hdr.entryLen,

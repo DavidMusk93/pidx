@@ -26,6 +26,19 @@ int main(int argc, char **argv) {
     pidx_builder *b = pidx_builder_new(0);
     if (!b)
         return 1;
+    /* 80 generated docs so "hot" is a block-mode term (df > 64): the block
+     * header, POSI and LIDX paths must be exercised, not only inline terms. */
+    for (int d = 0; d < 80; d++) {
+        char path[64], text[128];
+        snprintf(path, sizeof path, "gen/doc%03d.rs", d);
+        snprintf(text, sizeof text, "hot hot line%d\nvalue%d hot\n", d % 4,
+                 d % 7);
+        if (pidx_builder_add_doc(b, path, (uint32_t)strlen(path), NULL, 0, text,
+                                 strlen(text), NULL) != PIDX_OK) {
+            fprintf(stderr, "add_doc gen failed\n");
+            return 1;
+        }
+    }
     for (size_t i = 0; i < sizeof kDocs / sizeof kDocs[0]; i++) {
         const char *text = kDocs[i][1];
         if (pidx_builder_add_doc(b, kDocs[i][0],
@@ -60,8 +73,9 @@ int main(int argc, char **argv) {
     }
     fprintf(out, "],\n  \"terms_sample\": [");
     {
-        static const char *qs[] = {"alpha", "beta", "gamma", "delta",
-                                   "compute_magic", "engine", "compute", "magic"};
+        static const char *qs[] = {"alpha",  "beta",  "gamma", "delta",
+                                   "compute_magic", "engine", "compute",
+                                   "magic", "hot"};
         for (size_t i = 0; i < sizeof qs / sizeof qs[0]; i++) {
             uint32_t df = 0;
             pidx_term_df(r, qs[i], &df);
@@ -72,7 +86,8 @@ int main(int argc, char **argv) {
     fprintf(out, "],\n  \"queries\": [");
     {
         static const char *qs[] = {"alpha", "beta", "gamma", "compute_magic",
-                                   "alpha beta", "compute_magic beta"};
+                                   "alpha beta", "compute_magic beta", "hot",
+                                   "hot value3"};
         pidx_scratch *s = pidx_scratch_new();
         for (size_t i = 0; i < sizeof qs / sizeof qs[0]; i++) {
             pidx_hit hits[16];
