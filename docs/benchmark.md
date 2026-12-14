@@ -359,3 +359,29 @@ arm never pays. Both arms can now be measured streaming the corpus
 Index bytes are byte-identical to v0.25 (31,044,524), the result digest is
 unchanged (`9fd7…`), and the oracle gate stays green
 (`docs/reports/benchmark-receipt-r26.json`).
+
+## Round 34 (real-corpus query gate)
+
+Every aligned number so far came from the synthetic corpus, which has hot
+saturated tokens. The same aligned harness now also runs over 2 128 C headers
+(10.6 MB, 140k terms), with queries chosen from real identifiers:
+
+| Query               | df          | pidx    | tantivy | ratio                         |
+| ------------------- | ----------: | ------: | ------: | ----------------------------: |
+| `unsigned`          | 558         | 13.6 µs | 12.2 µs | 0.90×                         |
+| `static`            | 219         | 7.8 µs  | 8.5 µs  | 1.09×                         |
+| `size_t`            | 267         | 7.2 µs  | 8.2 µs  | ratio withheld (unstable arm) |
+| `volatile`          | 34          | 1.9 µs  | 5.0 µs  | **2.61×**                     |
+| `struct file` (AND) | 1 197 ∩ 974 | 41.5 µs | 42.0 µs | 1.01×                         |
+
+So on ordinary code the engine is at parity, with 2.6× on a rare term (where the
+Rust arm's fixed cost dominates) and slightly behind on the densest single term.
+The working model: our per-query fixed cost is ~1.9 µs against the Rust arm's
+~5 µs, while its per-posting decode is cheaper than ours on small posting lists
+(≈13 ns vs ≈21 ns over the `unsigned` query). The synthetic corpus hid this
+because its posting lists are dense enough for block skipping to dominate.
+
+Receipt: `bench/compare/comparison-realq-receipt.json`. Roadmap item A8 covers
+the per-posting decode cost, which is what this gate points at; the index-size
+gap here (7.09 MB vs 5.56 MB) is the term dictionary at 140k terms, already
+priced in `docs/cost-model.md` §6.

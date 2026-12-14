@@ -1,0 +1,330 @@
+{
+  "schema": "pidx-compare-receipt.v1",
+  "git_rev": "3c51c7d",
+  "corpus": {
+    "docs": 2128,
+    "bytes": 11093066
+  },
+  "pidx": {
+    "build_seconds": 0.745,
+    "index_bytes": 7085220,
+    "terms": 139991
+  },
+  "tantivy": {
+    "version": "0.22.1",
+    "writer_threads": 1,
+    "distinct_terms_approx": 139977,
+    "build_seconds": 1.627,
+    "index_bytes": 5557794
+  },
+  "alignment": {
+    "contract": "both engines resolve the same raw-token term set and report the same df per term before any latency ratio is emitted; tantivy fieldnorm quantization keeps top-10 equality a diagnostic, not the gate",
+    "all_aligned": true
+  },
+  "queries": [
+    {
+      "query": "unsigned",
+      "aligned": true,
+      "terms": [
+        {
+          "t": "unsigned",
+          "df": 558
+        }
+      ],
+      "tantivy_terms": [
+        {
+          "t": "unsigned",
+          "df": 558
+        }
+      ],
+      "repeats": 3,
+      "pidx_median_us": 13.56,
+      "tantivy_median_us": 12.19,
+      "pidx_median_us_spread": [
+        15.3,
+        13.1,
+        13.6
+      ],
+      "tantivy_median_us_spread": [
+        12.1,
+        14.0,
+        12.2
+      ],
+      "pidx_p95_us": 13.16,
+      "tantivy_p95_us": 18.68,
+      "pidx_stable": true,
+      "tantivy_stable": true,
+      "recall_at_10_vs_tantivy": 1.0,
+      "pidx_top10": [
+        1655,
+        2017,
+        1760,
+        1723,
+        139,
+        1976,
+        1360,
+        1750,
+        1732,
+        1355
+      ],
+      "tantivy_top10": [
+        1655,
+        2017,
+        1760,
+        1723,
+        139,
+        1976,
+        1360,
+        1750,
+        1732,
+        1355
+      ],
+      "speedup_median_x": 0.9
+    },
+    {
+      "query": "static",
+      "aligned": true,
+      "terms": [
+        {
+          "t": "static",
+          "df": 219
+        }
+      ],
+      "tantivy_terms": [
+        {
+          "t": "static",
+          "df": 219
+        }
+      ],
+      "repeats": 3,
+      "pidx_median_us": 7.82,
+      "tantivy_median_us": 8.5,
+      "pidx_median_us_spread": [
+        8.1,
+        7.8,
+        7.5
+      ],
+      "tantivy_median_us_spread": [
+        8.5,
+        8.1,
+        8.6
+      ],
+      "pidx_p95_us": 7.64,
+      "tantivy_p95_us": 17.44,
+      "pidx_stable": true,
+      "tantivy_stable": true,
+      "recall_at_10_vs_tantivy": 0.9,
+      "pidx_top10": [
+        2125,
+        1314,
+        1839,
+        1836,
+        139,
+        1837,
+        1732,
+        365,
+        1915,
+        1888
+      ],
+      "tantivy_top10": [
+        2125,
+        1314,
+        1839,
+        1836,
+        139,
+        1837,
+        1732,
+        365,
+        1915,
+        1851
+      ],
+      "speedup_median_x": 1.09
+    },
+    {
+      "query": "size_t",
+      "aligned": true,
+      "terms": [
+        {
+          "t": "size_t",
+          "df": 267
+        }
+      ],
+      "tantivy_terms": [
+        {
+          "t": "size_t",
+          "df": 267
+        }
+      ],
+      "repeats": 3,
+      "pidx_median_us": 7.24,
+      "tantivy_median_us": 8.18,
+      "pidx_median_us_spread": [
+        7.8,
+        7.0,
+        7.2
+      ],
+      "tantivy_median_us_spread": [
+        11.0,
+        8.2,
+        8.2
+      ],
+      "pidx_p95_us": 6.79,
+      "tantivy_p95_us": 11.0,
+      "pidx_stable": true,
+      "tantivy_stable": false,
+      "recall_at_10_vs_tantivy": 1.0,
+      "pidx_top10": [
+        188,
+        1848,
+        2017,
+        1621,
+        1609,
+        168,
+        1545,
+        2125,
+        143,
+        1529
+      ],
+      "tantivy_top10": [
+        1848,
+        2017,
+        188,
+        1621,
+        1609,
+        2125,
+        168,
+        1545,
+        143,
+        1529
+      ],
+      "speedup_median_x": null
+    },
+    {
+      "query": "volatile",
+      "aligned": true,
+      "terms": [
+        {
+          "t": "volatile",
+          "df": 34
+        }
+      ],
+      "tantivy_terms": [
+        {
+          "t": "volatile",
+          "df": 34
+        }
+      ],
+      "repeats": 3,
+      "pidx_median_us": 1.93,
+      "tantivy_median_us": 5.03,
+      "pidx_median_us_spread": [
+        2.1,
+        1.9,
+        1.9
+      ],
+      "tantivy_median_us_spread": [
+        5.0,
+        4.8,
+        5.0
+      ],
+      "pidx_p95_us": 3.16,
+      "tantivy_p95_us": 5.81,
+      "pidx_stable": true,
+      "tantivy_stable": true,
+      "recall_at_10_vs_tantivy": 1.0,
+      "pidx_top10": [
+        1256,
+        139,
+        1732,
+        1215,
+        830,
+        1299,
+        126,
+        1653,
+        213,
+        795
+      ],
+      "tantivy_top10": [
+        1256,
+        139,
+        1732,
+        1215,
+        830,
+        1299,
+        126,
+        1653,
+        213,
+        795
+      ],
+      "speedup_median_x": 2.61
+    },
+    {
+      "query": "struct file",
+      "aligned": true,
+      "terms": [
+        {
+          "t": "struct",
+          "df": 1197
+        },
+        {
+          "t": "file",
+          "df": 974
+        }
+      ],
+      "tantivy_terms": [
+        {
+          "t": "struct",
+          "df": 1197
+        },
+        {
+          "t": "file",
+          "df": 974
+        }
+      ],
+      "repeats": 3,
+      "pidx_median_us": 41.52,
+      "tantivy_median_us": 41.98,
+      "pidx_median_us_spread": [
+        41.5,
+        43.2,
+        38.5
+      ],
+      "tantivy_median_us_spread": [
+        42.0,
+        40.9,
+        42.6
+      ],
+      "pidx_p95_us": 50.7,
+      "tantivy_p95_us": 55.3,
+      "pidx_stable": true,
+      "tantivy_stable": true,
+      "recall_at_10_vs_tantivy": 1.0,
+      "pidx_top10": [
+        1324,
+        1477,
+        1692,
+        215,
+        974,
+        1663,
+        1013,
+        1709,
+        1009,
+        59
+      ],
+      "tantivy_top10": [
+        1324,
+        1692,
+        1477,
+        974,
+        215,
+        1663,
+        1709,
+        1013,
+        1009,
+        59
+      ],
+      "speedup_median_x": 1.01
+    }
+  ],
+  "generated_at_unix": 1797219863
+}

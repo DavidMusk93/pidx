@@ -61,8 +61,20 @@ match an exhaustive reference scan on every query
 with both arms streaming the corpus (`make build-mem`, `PIDX_BUILD_ONLY=1`).
 
 Host `benchmark-host`, gcc 12.2.0 `-O3`, tantivy 0.22.1 (1 writer thread),
-20 000 docs / 69 MB synthetic code-like corpus, 3 rounds × 1 000 iterations,
-3 repeats, medians.
+3 rounds × 1 000 iterations, 3 repeats, medians. **Two corpora, because the
+synthetic one flatters pruning**: it has hot saturated tokens, while real C
+headers have small document frequencies (34–1 197 here).
+
+| Corpus                                | single token                                                | two-token AND | index size      |
+| ------------------------------------- | ----------------------------------------------------------- | ------------- | --------------- |
+| synthetic, 20 000 docs / 69 MB        | **1.9–3.1× faster**                                         | 1.01–1.04×    | 21.8 vs 22.1 MB |
+| real C headers, 2 128 files / 10.6 MB | 0.9–1.09× (parity), 2.6× on a rare term (`volatile`, df 34) | 1.01×         | 7.09 vs 5.56 MB |
+
+Read the synthetic row as "pruning works when posting lists are dense", and the
+real row as "on ordinary code identifiers we are at parity, and the index is
+larger because a 140k-term dictionary dominates at this corpus scale".
+Receipts: `bench/compare/comparison-receipt.json` and
+`bench/compare/comparison-realq-receipt.json`.
 
 | Query class                         | pidx     | tantivy  | ratio            |
 | ----------------------------------- | -------: | -------: | ---------------: |
