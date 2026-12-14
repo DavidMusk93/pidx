@@ -1,12 +1,12 @@
 {
   "schema": "pidx-compare-receipt.v1",
-  "git_rev": "b58b987",
+  "git_rev": "70e8db8",
   "corpus": {
     "docs": 2128,
     "bytes": 11093066
   },
   "pidx": {
-    "build_seconds": 0.731,
+    "build_seconds": 0.72,
     "index_bytes": 7085220,
     "terms": 139991
   },
@@ -14,7 +14,7 @@
     "version": "0.22.1",
     "writer_threads": 1,
     "distinct_terms_approx": 139977,
-    "build_seconds": 1.782,
+    "build_seconds": 1.797,
     "index_bytes": 5557794
   },
   "alignment": {
@@ -38,20 +38,20 @@
         }
       ],
       "repeats": 3,
-      "pidx_median_us": 10.65,
-      "tantivy_median_us": 11.91,
+      "pidx_median_us": 9.52,
+      "tantivy_median_us": 12.56,
       "pidx_median_us_spread": [
-        10.7,
-        10.5,
-        10.7
+        9.5,
+        9.8,
+        9.1
       ],
       "tantivy_median_us_spread": [
-        12.4,
-        11.4,
-        11.9
+        12.9,
+        12.6,
+        11.2
       ],
-      "pidx_p95_us": 13.74,
-      "tantivy_p95_us": 19.86,
+      "pidx_p95_us": 13.25,
+      "tantivy_p95_us": 11.19,
       "pidx_stable": true,
       "tantivy_stable": true,
       "recall_at_10_vs_tantivy": 1.0,
@@ -79,7 +79,7 @@
         1732,
         1355
       ],
-      "speedup_median_x": 1.12
+      "speedup_median_x": 1.32
     },
     {
       "query": "static",
@@ -97,22 +97,22 @@
         }
       ],
       "repeats": 3,
-      "pidx_median_us": 6.59,
-      "tantivy_median_us": 8.18,
+      "pidx_median_us": 6.03,
+      "tantivy_median_us": 7.98,
       "pidx_median_us_spread": [
-        6.5,
-        6.6,
-        6.8
+        6.1,
+        6.0,
+        5.8
       ],
       "tantivy_median_us_spread": [
-        8.5,
-        8.1,
-        8.2
+        9.5,
+        8.0,
+        7.8
       ],
-      "pidx_p95_us": 8.3,
-      "tantivy_p95_us": 10.22,
+      "pidx_p95_us": 5.78,
+      "tantivy_p95_us": 7.82,
       "pidx_stable": true,
-      "tantivy_stable": true,
+      "tantivy_stable": false,
       "recall_at_10_vs_tantivy": 0.9,
       "pidx_top10": [
         2125,
@@ -138,7 +138,7 @@
         1915,
         1851
       ],
-      "speedup_median_x": 1.24
+      "speedup_median_x": null
     },
     {
       "query": "size_t",
@@ -156,20 +156,20 @@
         }
       ],
       "repeats": 3,
-      "pidx_median_us": 5.88,
-      "tantivy_median_us": 8.35,
+      "pidx_median_us": 4.98,
+      "tantivy_median_us": 8.28,
       "pidx_median_us_spread": [
-        5.9,
-        7.4,
-        5.7
+        5.2,
+        5.0,
+        5.0
       ],
       "tantivy_median_us_spread": [
         8.3,
-        8.3,
-        8.5
+        8.7,
+        8.0
       ],
-      "pidx_p95_us": 5.56,
-      "tantivy_p95_us": 9.01,
+      "pidx_p95_us": 4.84,
+      "tantivy_p95_us": 10.29,
       "pidx_stable": true,
       "tantivy_stable": true,
       "recall_at_10_vs_tantivy": 1.0,
@@ -197,7 +197,7 @@
         143,
         1529
       ],
-      "speedup_median_x": 1.42
+      "speedup_median_x": 1.66
     },
     {
       "query": "volatile",
@@ -215,20 +215,20 @@
         }
       ],
       "repeats": 3,
-      "pidx_median_us": 1.78,
-      "tantivy_median_us": 5.13,
+      "pidx_median_us": 1.67,
+      "tantivy_median_us": 4.81,
       "pidx_median_us_spread": [
         1.8,
-        1.8,
-        1.8
+        1.7,
+        1.6
       ],
       "tantivy_median_us_spread": [
-        4.8,
-        5.2,
-        5.1
+        4.6,
+        4.9,
+        4.8
       ],
-      "pidx_p95_us": 1.69,
-      "tantivy_p95_us": 8.49,
+      "pidx_p95_us": 1.56,
+      "tantivy_p95_us": 4.67,
       "pidx_stable": true,
       "tantivy_stable": true,
       "recall_at_10_vs_tantivy": 1.0,
@@ -282,20 +282,20 @@
         }
       ],
       "repeats": 3,
-      "pidx_median_us": 34.78,
-      "tantivy_median_us": 42.27,
+      "pidx_median_us": 28.37,
+      "tantivy_median_us": 42.96,
       "pidx_median_us_spread": [
-        34.8,
-        34.7,
-        35.3
+        28.8,
+        28.4,
+        27.6
       ],
       "tantivy_median_us_spread": [
-        42.3,
-        42.0,
-        43.7
+        41.2,
+        43.0,
+        43.2
       ],
-      "pidx_p95_us": 52.16,
-      "tantivy_p95_us": 67.67,
+      "pidx_p95_us": 34.19,
+      "tantivy_p95_us": 55.26,
       "pidx_stable": true,
       "tantivy_stable": true,
       "recall_at_10_vs_tantivy": 1.0,
@@ -323,8 +323,8 @@
         1009,
         59
       ],
-      "speedup_median_x": 1.22
+      "speedup_median_x": 1.51
     }
   ],
-  "generated_at_unix": 1797220049
+  "generated_at_unix": 1797220865
 }

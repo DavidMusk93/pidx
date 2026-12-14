@@ -214,6 +214,54 @@ static size_t unpack_for(const uint8_t *p, const uint8_t *end, uint32_t n,
     if (width == 0) {
         for (uint32_t i = 0; i < n; i++)
             out[i] = mn;
+    } else if (width <= 8) {
+        /* Eight values of a width <= 8 fit exactly in `width` bytes, so one
+         * 64-bit load yields eight values with no accumulator refill. The
+         * width-specific bodies make each shift a compile-time constant, so
+         * the extraction is straight-line code instead of a loop carrying an
+         * accumulator and a count. Widths 1-4 carry most tf streams, 3-8 most
+         * gap streams (see `make for-widths`). */
+        const uint8_t *cur = q;
+        uint64_t mask = (1ULL << width) - 1ULL;
+        uint32_t i = 0;
+#define UNPACK8(W, M)                                                          \
+    for (; i + 8 <= n && (size_t)(end - cur) >= 8; i += 8, cur += (W)) {        \
+        uint64_t w;                                                            \
+        memcpy(&w, cur, 8);                                                     \
+        out[i + 0] = mn + (uint32_t)((w >> (0 * (W))) & (M));                   \
+        out[i + 1] = mn + (uint32_t)((w >> (1 * (W))) & (M));                   \
+        out[i + 2] = mn + (uint32_t)((w >> (2 * (W))) & (M));                   \
+        out[i + 3] = mn + (uint32_t)((w >> (3 * (W))) & (M));                   \
+        out[i + 4] = mn + (uint32_t)((w >> (4 * (W))) & (M));                   \
+        out[i + 5] = mn + (uint32_t)((w >> (5 * (W))) & (M));                   \
+        out[i + 6] = mn + (uint32_t)((w >> (6 * (W))) & (M));                   \
+        out[i + 7] = mn + (uint32_t)((w >> (7 * (W))) & (M));                   \
+    }
+        switch (width) {
+        case 1: UNPACK8(1, mask); break;
+        case 2: UNPACK8(2, mask); break;
+        case 3: UNPACK8(3, mask); break;
+        case 4: UNPACK8(4, mask); break;
+        case 5: UNPACK8(5, mask); break;
+        case 6: UNPACK8(6, mask); break;
+        case 7: UNPACK8(7, mask); break;
+        default: UNPACK8(8, mask); break;
+        }
+#undef UNPACK8
+        {
+            uint64_t acc = 0;
+            int accbits = 0;
+            for (; i < n; i++) {
+                while (accbits < width) {
+                    acc |= (uint64_t)(*cur++) << accbits;
+                    accbits += 8;
+                }
+                out[i] = mn + (uint32_t)(acc & mask);
+                acc >>= width;
+                accbits -= width;
+            }
+            q = cur;
+        }
     } else {
         uint64_t acc = 0;
         int accbits = 0;
@@ -2970,6 +3018,75 @@ int pidx_for_headroom(const char *path, uint64_t *blocks, uint64_t *cur_gap_bits
                 *pfd_gap_bits += pfd_best_bits(gaps, n ? n - 1 : 0, NULL, NULL, 0);
                 *pfd_tf_bits += pfd_best_bits(tfs, n, NULL, NULL, 0);
                 (*blocks)++;
+                off += PX_POST_HDR + entry_len;
+            }
+        }
+    }
+    pidx_close(r);
+    return rc;
+}
+
+/* Diagnostic: histogram of the FOR bit widths actually chosen, gaps and tfs
+ * counted separately. This says which specialisations a decoder would hit. */
+static void for_width_hist(const uint8_t *p, uint32_t *hist, uint32_t base) {
+    uint64_t mn = 0;
+    size_t used = px_varint_get(p, p + 16, &mn);
+    (void)mn;
+    if (!used)
+        return;
+    uint32_t w = p[used];
+    if (w < 16)
+        hist[base + w]++;
+}
+
+int pidx_for_widths(const char *path, uint32_t *gap_hist, uint32_t *tf_hist) {
+    if (!path || !gap_hist || !tf_hist)
+        return PIDX_ERR_ARG;
+    memset(gap_hist, 0, 16 * sizeof(uint32_t));
+    memset(tf_hist, 0, 16 * sizeof(uint32_t));
+    int err = 0;
+    pidx_reader *r = pidx_open(path, 0, &err);
+    if (!r)
+        return err ? err : PIDX_ERR_IO;
+    if (ensure_term_index(r) != 0) {
+        pidx_close(r);
+        return PIDX_ERR_FORMAT;
+    }
+    char term_buf[PX_TERM_MAX + 1];
+    int rc = PIDX_OK;
+    for (uint32_t bi = 0; bi < r->n_blocks && rc == PIDX_OK; bi++) {
+        uint64_t boff = r->block_offs[bi];
+        uint32_t first_len = px_get_u32le(r->base + boff);
+        uint32_t n_entries = px_get_u32le(r->base + boff + 4 + first_len);
+        for (uint32_t x = 0; x < n_entries; x++) {
+            term_meta_t meta;
+            uint32_t tlen = 0;
+            if (decode_term_block_entry(r, (uint32_t)boff, x, term_buf, &tlen,
+                                        &meta) != 0) {
+                rc = PIDX_ERR_FORMAT;
+                break;
+            }
+            if (meta.inline_postings)
+                continue;
+            uint64_t off = meta.post_off, end = meta.post_off + meta.post_len;
+            uint32_t bidx = 0;
+            while (off + PX_POST_HDR <= end) {
+                const uint8_t *p = r->base + off;
+                uint32_t n = 0, entry_len = 0, occ_u = 0, first = 0, last_u = 0;
+                post_hdr_read(r, off, bidx++, meta.df, &n, &entry_len, &occ_u,
+                              &first, &last_u);
+                const uint8_t *ep = p + PX_POST_HDR;
+                const uint8_t *eend = ep + entry_len;
+                uint32_t gaps[PX_POST_BLOCK];
+                uint32_t tfs[PX_POST_BLOCK];
+                size_t u1 = unpack_for(ep, eend, n ? n - 1 : 0, gaps);
+                size_t u2 = u1 ? unpack_for(ep + u1, eend, n, tfs) : 0;
+                if (!u1 || !u2) {
+                    rc = PIDX_ERR_FORMAT;
+                    break;
+                }
+                for_width_hist(ep, gap_hist, 0);
+                for_width_hist(ep + u1, tf_hist, 0);
                 off += PX_POST_HDR + entry_len;
             }
         }

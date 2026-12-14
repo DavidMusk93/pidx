@@ -131,6 +131,7 @@ make test-cli    # collection CLI smoke test (add/delete/query)
 make bench        # emits docs/reports/benchmark-receipt.json
 make lint-docs    # Markdown layout gate (flowkit md-lint) over hand-written docs
 make varint-bench # LEB128 codec microbenchmark (posting-stream shape)
+make for-widths   # which FOR bit widths the encoder picks (decoder hot paths)
 ```
 
 Or use the prebuilt release bundle (Zig LLVM / `zig cc`):

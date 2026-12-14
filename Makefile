@@ -110,6 +110,13 @@ build/pidx-varint-bench: bench/compare/varint_bench.c build/common.o
 
 varint-bench: build/pidx-varint-bench
 
+# Which FOR bit widths the encoder actually picks (i.e. which decoder
+# specialisations a corpus hits).
+build/pidx-for-widths: bench/compare/for_widths.c build/libpidx.a
+	$(CC) $(CFLAGS) $(INC) bench/compare/for_widths.c build/libpidx.a -lm -o $@
+
+for-widths: build/pidx-for-widths
+
 # Markdown layout gate (flowkit md-lint): tables and declared ASCII graphs in
 # hand-written docs. Generated receipts and auto-bench reports are excluded --
 # they are rendered by their tools and would be overwritten.

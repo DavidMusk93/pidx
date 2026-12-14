@@ -420,3 +420,24 @@ the sparse-term case.
 
 Receipts: `bench/compare/comparison-receipt.json`,
 `bench/compare/comparison-realq-receipt.json` (unchanged digest `9fd7…`).
+
+## Round 37 (FOR unpack, eight values per load)
+
+`make for-widths` shows where the decoder actually spends its time: gap streams
+pick 3–4 bits on the synthetic corpus and 1–10 on real headers (peak 8), tf
+streams pick 0–2 and 0–6 respectively. Since eight values of width ≤ 8 occupy
+exactly `width` bytes, one 64-bit load can produce eight values with no
+accumulator refill, and a width-specific body makes every shift a compile-time
+constant.
+
+| Measurement              | Before       | After            |
+| ------------------------ | -----------: | ---------------: |
+| synthetic `term_99`      | 27.5–33.3 µs | **23.8–24.4 µs** |
+| synthetic two-token AND  | 243–275 µs   | **209–226 µs**   |
+| real `unsigned` (df 558) | 10.6–11.4 µs | **9.2–9.7 µs**   |
+| real `struct file` AND   | 33.9–36.2 µs | **28.8–30.1 µs** |
+
+Aligned ratios after this round: synthetic 3.32× / 2.96× / 3.30× on single
+tokens and 1.26× on the AND; real headers 1.32× / 1.66× / 2.88× and **1.51×** on
+the AND. Digest `9fd7…` unchanged, oracle gate green on both corpora, four seeds
+green.

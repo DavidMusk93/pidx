@@ -174,6 +174,10 @@ int pidx_for_headroom(const char *path, uint64_t *blocks,
                       uint64_t *cur_tf_bits, uint64_t *pfd_tf_bits,
                       uint64_t *model_hits, uint64_t *model_misses);
 
+/* Diagnostic: histogram of chosen FOR bit widths (index 0..15) for gap and tf
+ * streams, i.e. which decoder specialisations a corpus would actually hit. */
+int pidx_for_widths(const char *path, uint32_t *gap_hist, uint32_t *tf_hist);
+
 /* Exhaustive reference scan for the ranked path: same tokenizer, idf and
  * BM25 terms as pidx_search, but every posting is decoded, every doc that
  * matches all terms is scored, and no block skipping / theta early exit /
