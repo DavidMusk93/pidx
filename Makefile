@@ -153,7 +153,8 @@ MD_LINT ?= md-lint
 DOCTOOL_DOCS = README.md docs/benchmark.md docs/comparison-tantivy.md \
 	docs/cost-model.md docs/format.md docs/graph.md \
 	docs/plans/roadmap-industry.md docs/reports/perf-profile.md \
-	feedback/README.md feedback/0001-format-explorer-fe.md
+	feedback/README.md feedback/0001-format-explorer-fe.md \
+	feedback/0002-real-corpus-query-gate.md
 lint-docs:
 	@command -v $(MD_LINT) >/dev/null 2>&1 || { \
 	  echo "md-lint not found: build flowkit's src/md_lint or set MD_LINT=<path>"; \
