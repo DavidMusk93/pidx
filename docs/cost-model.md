@@ -30,9 +30,9 @@ the price of random access (block headers, restart tables, alignment).
 
 ```text
 terms=1249 postings=8342186 occ_pairs=10840535
-bytes  TERM=0.02 POST=10.86 POSI=12.98 LIDX=0.08 DOCS=0.38 STRN=0.25 total=24.57 MiB
+bytes  TERM=0.02 POST=9.37 POSI=12.98 LIDX=0.08 DOCS=0.38 STRN=0.25 total=23.08 MiB
 ideal  docid=2.71 tf=0.90 occ=11.20 total=14.81 MiB (14.89 bits/posting)
-ratio  postings section vs ideal = 1.61x (POST+POSI 23.84 MiB vs 14.81 MiB)
+ratio  postings section vs ideal = 1.54x (POST+POSI 22.35 MiB vs 14.81 MiB)
 ```
 
 Two derived fields have been removed so far. v0.28.0 dropped the stored
@@ -163,3 +163,24 @@ Three dangling-pointer bugs were found on the way, all the same class: an arena
 that reallocates invalidates any pointer into it, so term strings must be
 chunked (never moved), posting slots referenced by offset, and a slot pointer
 taken only after its occurrence bytes have been appended.
+
+## 8. POST byte breakdown, and the v7 header cut
+
+`pidx_post_breakdown()` splits the POST section so the next encoding step is
+priced rather than guessed (comparison corpus):
+
+| Part | Before v7 | After v7 | Share of POST |
+| --- | ---: | ---: | ---: |
+| block headers (130 946 blocks) | 3.50 MiB (28 B each) | **2.00 MiB (16 B each)** | 21 % |
+| docid gap streams | 4.71 MiB | 4.71 MiB | 50 % |
+| tf streams | 2.66 MiB | 2.66 MiB | 28 % |
+
+The header was the single largest cut available without touching the decoders:
+the per-block posting count is `min(64, df - 64·block)` — derived — and the
+stored max tf had no reader at all. Aligned query medians did not regress
+(`term_99` 1.90×, `term100` 3.29×, `term_3` 3.14×, `term_999` 2.17×, AND 1.04×)
+and the auto-bench p999 improved from 0.45 ms to 0.44 ms.
+
+What is left in POST is the two FOR streams, which are already the data itself;
+squeezing them further means exception coding (PForDelta) and pays in decode
+branches, so it stays gated behind a measured headroom check.

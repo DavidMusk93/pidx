@@ -158,6 +158,12 @@ typedef struct {
  * the model cannot drift from the encoder. Diagnostic use only. */
 int pidx_cost_model(const char *path, pidx_cost_model_t *out);
 
+/* Diagnostic: POST byte breakdown into block headers, gap streams and tf
+ * streams. Prices the next encoding decision. */
+int pidx_post_breakdown(const char *path, uint64_t *hdr_bytes,
+                        uint64_t *gap_bytes, uint64_t *tf_bytes,
+                        uint64_t *blocks, uint64_t *max_tf_used);
+
 /* Exhaustive reference scan for the ranked path: same tokenizer, idf and
  * BM25 terms as pidx_search, but every posting is decoded, every doc that
  * matches all terms is scored, and no block skipping / theta early exit /

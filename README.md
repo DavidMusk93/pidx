@@ -66,25 +66,26 @@ Host `benchmark-host`, gcc 12.2.0 `-O3`, tantivy 0.22.1 (1 writer thread),
 
 | Query class | pidx | tantivy | ratio |
 | --- | ---: | ---: | ---: |
-| single token, df 6.6 k (`term_99`) | 36.9 µs | 80.7 µs | **2.19× faster** |
-| single token, df 6.6 k (`term100`) | 46.6 µs | 189.4 µs | unstable arm, no ratio |
-| single token, df 15.6 k (`term_3`) | 51.7 µs | 164.8 µs | **3.19× faster** |
-| single token, df 6.6 k (`term_999`) | 33.9 µs | 78.6 µs | **2.32× faster** |
-| two-token AND (2 200 hits) | 249.8 µs | 269.7 µs | **1.08×** |
+| single token, df 6.6 k (`term_99`) | 44.3 µs | 84.1 µs | **1.90× faster** |
+| single token, df 6.6 k (`term100`) | 40.4 µs | 132.8 µs | **3.29× faster** |
+| single token, df 15.6 k (`term_3`) | 51.6 µs | 162.4 µs | **3.14× faster** |
+| single token, df 6.6 k (`term_999`) | 35.4 µs | 77.0 µs | **2.17× faster** |
+| two-token AND (2 200 hits) | 256.2 µs | 266.8 µs | **1.04×** |
 
 | Index / build | pidx | tantivy | ratio |
 | --- | ---: | ---: | ---: |
-| index size | 25.8 MB | 22.1 MB | **1.16× larger** |
+| index size | 24.2 MB | 22.1 MB | **1.09× larger** |
 | build wall time | 5.4–5.8 s | 9.0–10.4 s | 0.55× |
 | build peak RSS | 55.8 MiB | 80.8 MiB | 0.69× |
 
 Where we trail, and why, is stated as a cost model rather than a claim:
 [`docs/cost-model.md`](docs/cost-model.md) derives the information-theoretic
 bound for this data (14.8 MiB for the postings, i.e. 14.9 bits per posting)
-and shows the artifact spends 1.61× that. Two derived fields are already gone:
+and shows the artifact spends 1.54× that. Three derived fields are already gone:
 the occurrence count (v0.28.0, `min(tf, 16)` by construction) and the line
-numbers (v0.29.0, derived from a per-doc line-transition table), taking the
-index from 31.0 to 25.8 MB. What remains is block-uniform FOR instead of
+numbers (v0.29.0, derived from a per-doc line-transition table) and the
+per-block posting count plus an unread max-tf field in the block header
+(v0.31.0, header 28 → 16 bytes), taking the index from 31.0 to 24.2 MB. What remains is block-uniform FOR instead of
 entropy coding, and on real corpora the term dictionary (see §6 there).
 
 Reproduce: `make compare` (aligned latency + recall), `make build-mem`

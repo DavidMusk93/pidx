@@ -14,7 +14,7 @@
 #include <stdatomic.h>
 
 #define PX_MAGIC "PIDX"
-#define PX_VERSION 6u /* v6: line numbers derived from a per-doc line table */
+#define PX_VERSION 7u /* v7: 16-byte block header, count derived from df */
 #define PX_TERM_BLOCK 32u
 /* Restart interval for the front-coded term dictionary: every R-th
  * entry stores a full key and the block carries a u16 offset table, so
@@ -24,7 +24,12 @@
 #define PX_POST_BLOCK 64u
 #define PX_INLINE_MAX 16u      /* df<=16 terms store raw postings inline */
 #define PX_DF_INLINE 0x80000000u /* df bit 31: inline postings */
-#define PX_POST_HDR 28u /* max_tf, normf, n, entry_len, occ_len, first, last */
+/* v7 block header: first_doc, last_doc, max_norm, entry_len (u16), occ_len
+ * (u16). The postings-per-block count is derived from the term's df and the
+ * block index (every block holds PX_POST_BLOCK except the last), and the
+ * stored max tf had no reader, so both left the header. 28 -> 16 bytes, which
+ * was 32 % of the POST section. */
+#define PX_POST_HDR 16u
 #define PX_TERM_MAX 64u
 #define PX_TERM_MIN 2u
 #define PX_MAX_POS 64u
@@ -417,13 +422,12 @@ static int bt_flush_block(pidx_builder *b, bterm_t *t) {
         goto done;
     {
         uint8_t hdr[PX_POST_HDR];
-        px_put_u32le(hdr + 0, block_max_tf);
-        px_put_u32le(hdr + 4, 0u); /* max_norm patched at finish */
-        px_put_u32le(hdr + 8, k->n);
-        px_put_u32le(hdr + 12, (uint32_t)block.len);
-        px_put_u32le(hdr + 16, (uint32_t)occbuf.len);
-        px_put_u32le(hdr + 20, k->docs[0]);
-        px_put_u32le(hdr + 24, k->docs[k->n - 1]);
+        (void)block_max_tf;
+        px_put_u32le(hdr + 0, k->docs[0]);
+        px_put_u32le(hdr + 4, k->docs[k->n - 1]);
+        px_put_u32le(hdr + 8, 0u); /* max_norm patched at finish */
+        px_put_u16le(hdr + 12, (uint16_t)block.len);
+        px_put_u16le(hdr + 14, (uint16_t)occbuf.len);
         bterm_bufs_t *tb = bt_bufs(b, t, 1);
         if (!tb)
             goto done;
@@ -618,10 +622,16 @@ static int builder_patch_bounds(const pidx_builder *b, bterm_t *t) {
     const bterm_bufs_t *tb = &b->term_bufs[t->bufs_idx];
     uint8_t *p = tb->posts.data;
     uint8_t *end = tb->posts.data + tb->posts.len;
+    uint32_t blk_idx = 0;
     while (p && p + PX_POST_HDR <= end) {
-        uint32_t n = px_get_u32le(p + 8);
-        uint32_t entry_len = px_get_u32le(p + 12);
-        uint32_t first = px_get_u32le(p + 20);
+        /* v7 layout: count derived from df and block index */
+        uint64_t consumed = (uint64_t)blk_idx * PX_POST_BLOCK;
+        uint32_t n = t->df > consumed ? (uint32_t)(t->df - consumed) : 0;
+        if (n > PX_POST_BLOCK)
+            n = PX_POST_BLOCK;
+        blk_idx++;
+        uint32_t entry_len = px_get_u16le(p + 12);
+        uint32_t first = px_get_u32le(p + 0);
         const uint8_t *ep = p + PX_POST_HDR;
         const uint8_t *eend = ep + entry_len;
         uint32_t gaps[PX_POST_BLOCK];
@@ -643,7 +653,7 @@ static int builder_patch_bounds(const pidx_builder *b, bterm_t *t) {
         }
         uint32_t bits;
         memcpy(&bits, &max_norm, 4);
-        px_put_u32le(p + 4, bits);
+        px_put_u32le(p + 8, bits); /* v7: max_norm lives at +8 */
         p += PX_POST_HDR + entry_len;
     }
     return 0;
@@ -1961,7 +1971,6 @@ typedef struct {
     uint32_t df; /* posting count, used to pick the driving term */
     int inline_term; /* postings came from the inline stream */
     uint32_t inline_df;
-    uint32_t max_tf_v2;
     uint32_t ordinal;
     uint64_t *blk_total;
     uint64_t meta_post_off;
@@ -2115,6 +2124,25 @@ static int inline_scan(const pidx_reader *r, const term_meta_t *meta,
     return 0;
 }
 
+/* Read one v7 block header. The posting count is derived from the term's df
+ * and this block's index (all blocks are full except the last). */
+static void post_hdr_read(const pidx_reader *r, uint64_t off, uint32_t blk_idx,
+                          uint64_t df, uint32_t *n_out, uint32_t *entry_len,
+                          uint32_t *occ_len, uint32_t *first, uint32_t *last) {
+    const uint8_t *p = r->base + off;
+    uint64_t consumed = (uint64_t)blk_idx * PX_POST_BLOCK;
+    uint32_t n = df > consumed ? (uint32_t)(df - consumed) : 0;
+    if (n > PX_POST_BLOCK)
+        n = PX_POST_BLOCK;
+    *n_out = n;
+    if (entry_len)
+        *entry_len = px_get_u16le(p + 12);
+    if (occ_len)
+        *occ_len = px_get_u16le(p + 14);
+    *first = px_get_u32le(p + 0);
+    *last = px_get_u32le(p + 4);
+}
+
 static int cursor_load_header(const pidx_reader *r, cursor_t *c) {
     if (c->inline_term) {
         /* Inline stream: decode all postings once into arrays, then the
@@ -2150,16 +2178,21 @@ static int cursor_load_header(const pidx_reader *r, cursor_t *c) {
     }
     const uint8_t *p = r->base + c->block_off;
     {
-        uint32_t bits = px_get_u32le(p + 4);
+        uint32_t bits = px_get_u32le(p + 8);
         memcpy(&c->block_max_norm, &bits, 4);
     }
-    c->max_tf_v2 = px_get_u32le(p + 0);
-    c->n = px_get_u32le(p + 8);
-    c->entry_len = px_get_u32le(p + 12);
-    c->occ_len = px_get_u32le(p + 16);
+    /* Count is derived: every block holds PX_POST_BLOCK except the last. */
+    {
+        uint64_t consumed = (uint64_t)c->blk_idx * PX_POST_BLOCK;
+        c->n = c->df > consumed ? (uint32_t)(c->df - consumed) : 0;
+        if (c->n > PX_POST_BLOCK)
+            c->n = PX_POST_BLOCK;
+    }
+    c->entry_len = px_get_u16le(p + 12);
+    c->occ_len = px_get_u16le(p + 14);
     c->payload_len = c->entry_len; /* POST holds entries only */
-    c->first_doc = px_get_u32le(p + 20);
-    c->last_doc = px_get_u32le(p + 24);
+    c->first_doc = px_get_u32le(p + 0);
+    c->last_doc = px_get_u32le(p + 4);
     c->pos = 0;
     c->decoded = 0;
     c->active = 1;
@@ -2578,13 +2611,13 @@ static int decode_doc_occs(const pidx_reader *r, const term_meta_t *meta,
     uint64_t off = meta->post_off;
     uint64_t end = meta->post_off + meta->post_len;
     uint64_t occ_pos = meta->occ_base; /* this term's POSI start */
+    uint32_t blk_idx = 0;
     while (off + PX_POST_HDR <= end) {
         const uint8_t *hdr = r->base + off;
-        uint32_t n = px_get_u32le(hdr + 8);
-        uint32_t entry_len = px_get_u32le(hdr + 12);
-        uint32_t occ_len = px_get_u32le(hdr + 16);
-        uint32_t first = px_get_u32le(hdr + 20);
-        uint32_t last = px_get_u32le(hdr + 24);
+        uint32_t n = 0, entry_len = 0, occ_len = 0, first = 0, last = 0;
+        post_hdr_read(r, off, blk_idx, meta->df, &n, &entry_len, &occ_len,
+                      &first, &last);
+        blk_idx++;
         const uint8_t *p = hdr + PX_POST_HDR;
         const uint8_t *pend =
             r->base + r->posi_off + occ_pos + occ_len; /* occ block */
@@ -2755,12 +2788,12 @@ int pidx_term_blocks(pidx_reader *r, const char *term, pidx_block_info *out,
     while (off + PX_POST_HDR <= end) {
         const uint8_t *p = r->base + off;
         if (nb < cap) {
-            uint32_t bits = px_get_u32le(p + 4);
+            uint32_t bits = px_get_u32le(p + 8);
             memcpy(&out[nb].max_norm, &bits, 4);
-            out[nb].first_doc = px_get_u32le(p + 20);
-            out[nb].last_doc = px_get_u32le(p + 24);
+            out[nb].first_doc = px_get_u32le(p + 0);
+            out[nb].last_doc = px_get_u32le(p + 4);
         }
-        uint32_t payload_len = px_get_u32le(p + 12);
+        uint32_t payload_len = px_get_u16le(p + 12);
         nb++;
         off += PX_POST_HDR + payload_len;
     }
@@ -2855,11 +2888,13 @@ int pidx_cost_model(const char *path, pidx_cost_model_t *out) {
             } else {
                 uint64_t off = meta.post_off;
                 uint64_t end = meta.post_off + meta.post_len;
+                uint32_t bidx = 0;
                 while (off + PX_POST_HDR <= end) {
                     const uint8_t *p = r->base + off;
-                    uint32_t n = px_get_u32le(p + 8);
-                    uint32_t entry_len = px_get_u32le(p + 12);
-                    uint32_t first = px_get_u32le(p + 20);
+                    uint32_t n = 0, entry_len = 0, occ_u = 0, first = 0,
+                             last_u = 0;
+                    post_hdr_read(r, off, bidx++, meta.df, &n, &entry_len,
+                                  &occ_u, &first, &last_u);
                     const uint8_t *ep = p + PX_POST_HDR;
                     const uint8_t *eend = ep + entry_len;
                     uint32_t gaps[PX_POST_BLOCK];
@@ -2906,6 +2941,69 @@ done_free:
     free(tfs);
     free(noccs);
 done:
+    pidx_close(r);
+    return rc;
+}
+
+/* Diagnostic: split the POST section into per-block headers, gap bytes and
+ * tf bytes, so the next encoding decision is priced rather than guessed. */
+int pidx_post_breakdown(const char *path, uint64_t *hdr_bytes,
+                        uint64_t *gap_bytes, uint64_t *tf_bytes,
+                        uint64_t *blocks, uint64_t *max_tf_used) {
+    if (!path || !hdr_bytes || !gap_bytes || !tf_bytes || !blocks)
+        return PIDX_ERR_ARG;
+    int err = 0;
+    pidx_reader *r = pidx_open(path, 0, &err);
+    if (!r)
+        return err ? err : PIDX_ERR_IO;
+    if (ensure_term_index(r) != 0) {
+        pidx_close(r);
+        return PIDX_ERR_FORMAT;
+    }
+    *hdr_bytes = *gap_bytes = *tf_bytes = *blocks = 0;
+    (void)max_tf_used;
+    char term_buf[PX_TERM_MAX + 1];
+    int rc = PIDX_OK;
+    for (uint32_t bi = 0; bi < r->n_blocks && rc == PIDX_OK; bi++) {
+        uint64_t boff = r->block_offs[bi];
+        uint32_t first_len = px_get_u32le(r->base + boff);
+        uint32_t n_entries = px_get_u32le(r->base + boff + 4 + first_len);
+        for (uint32_t x = 0; x < n_entries; x++) {
+            term_meta_t meta;
+            uint32_t tlen = 0;
+            if (decode_term_block_entry(r, (uint32_t)boff, x, term_buf, &tlen,
+                                        &meta) != 0) {
+                rc = PIDX_ERR_FORMAT;
+                break;
+            }
+            if (meta.inline_postings)
+                continue;
+            uint64_t off = meta.post_off, end = meta.post_off + meta.post_len;
+            uint32_t bidx = 0;
+            while (off + PX_POST_HDR <= end) {
+                const uint8_t *p = r->base + off;
+                uint32_t n = 0, entry_len = 0, occ_len_unused = 0;
+                uint32_t first_unused = 0, last_unused = 0;
+                post_hdr_read(r, off, bidx++, meta.df, &n, &entry_len,
+                              &occ_len_unused, &first_unused, &last_unused);
+                const uint8_t *ep = p + PX_POST_HDR;
+                const uint8_t *eend = ep + entry_len;
+                uint32_t gaps[PX_POST_BLOCK];
+                uint32_t tfs[PX_POST_BLOCK];
+                size_t u1 = unpack_for(ep, eend, n ? n - 1 : 0, gaps);
+                size_t u2 = u1 ? unpack_for(ep + u1, eend, n, tfs) : 0;
+                if (!u1 || !u2) {
+                    rc = PIDX_ERR_FORMAT;
+                    break;
+                }
+                *hdr_bytes += PX_POST_HDR;
+                *gap_bytes += u1;
+                *tf_bytes += u2;
+                (*blocks)++;
+                off += PX_POST_HDR + entry_len;
+            }
+        }
+    }
     pidx_close(r);
     return rc;
 }
@@ -3026,6 +3124,7 @@ static int search_exact(pidx_reader *r, pidx_scratch *s, const char *query,
     c.metrics = &s->metrics;
     c.inline_term = meta.inline_postings;
     c.inline_df = meta.df;
+    c.df = meta.df;
     c.meta_post_off = meta.post_off;
     c.meta_post_len = meta.post_len;
     c.ordinal = meta.ordinal;
@@ -3328,14 +3427,13 @@ static int merge_flush_block(merge_ctx_t *ctx) {
     if (!ctx->err) {
         uint8_t hdr[PX_POST_HDR];
         uint32_t norm_bits;
+        (void)block_max_tf;
         memcpy(&norm_bits, &block_max_norm, 4);
-        px_put_u32le(hdr + 0, block_max_tf);
-        px_put_u32le(hdr + 4, norm_bits);
-        px_put_u32le(hdr + 8, ctx->n);
-        px_put_u32le(hdr + 12, (uint32_t)block.len);
-        px_put_u32le(hdr + 16, (uint32_t)occbuf.len);
-        px_put_u32le(hdr + 20, ctx->docs[0]);
-        px_put_u32le(hdr + 24, ctx->docs[ctx->n - 1]);
+        px_put_u32le(hdr + 0, ctx->docs[0]);
+        px_put_u32le(hdr + 4, ctx->docs[ctx->n - 1]);
+        px_put_u32le(hdr + 8, norm_bits);
+        px_put_u16le(hdr + 12, (uint16_t)block.len);
+        px_put_u16le(hdr + 14, (uint16_t)occbuf.len);
         if (px_writer_write(ctx->w, hdr, sizeof hdr) != 0 ||
             px_writer_write(ctx->w, block.data, block.len) != 0)
             ctx->err = 1;
@@ -3420,12 +3518,12 @@ static int merge_feed_term(merge_ctx_t *ctx, pidx_reader *r,
     uint32_t lines_tmp[PX_MAX_POS];
     uint32_t seqs_tmp[PX_MAX_POS];
     uint64_t occ_pos = meta->occ_base;
+    uint32_t blk_idx = 0;
     while (off + PX_POST_HDR <= end) {
         const uint8_t *hdr = r->base + off;
-        uint32_t n = px_get_u32le(hdr + 8);
-        uint32_t entry_len = px_get_u32le(hdr + 12);
-        uint32_t occ_len = px_get_u32le(hdr + 16);
-        uint32_t first = px_get_u32le(hdr + 20);
+        uint32_t n = 0, entry_len = 0, occ_len = 0, first = 0, last_u = 0;
+        post_hdr_read(r, off, blk_idx++, meta->df, &n, &entry_len, &occ_len,
+                      &first, &last_u);
         uint32_t payload_len = entry_len; /* POST holds entries only */
         const uint8_t *ep = hdr + PX_POST_HDR;
         const uint8_t *eend = ep + entry_len;

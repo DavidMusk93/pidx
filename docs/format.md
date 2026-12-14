@@ -69,6 +69,13 @@ docs(t) is a subset of docs(v), so an AND over raw tokens already implies
 every view constraint, and scoring the views again would count one
 occurrence more than once (v0.23.0).
 
+Block header (v7): 16 bytes — `u32 first_doc, u32 last_doc, u32 max_norm
+bits, u16 entry_len, u16 occ_len`. The postings-per-block count is derived
+from the term's `df` and the block index (every block is full except the last),
+and the stored per-block max tf had no reader in either path, so both left the
+header. That took POST headers from 3.50 MiB to 2.00 MiB on the comparison
+corpus (32 % of the section).
+
 Block payload (v5): each block's entries are `gaps, tfs` — two
 FOR-packed streams, no occurrence-count stream. An occurrence count is
 always `min(tf, PX_OCC_STORE_CAP)`, so storing it independent of `tf`
