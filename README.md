@@ -165,6 +165,28 @@ Not claimed: no ratio across a declared semantics change, no ratio from an arm
 that fails the stability gate, and no claim that the achieved bits are optimal —
 only that the remaining gap is accounted for.
 
+## Explore a snapshot (fe)
+
+`tools/explorer/` is a static, client-side explorer: drop a `.pidx` file in the
+browser and read the format back out — the proportional space map, the section
+directory, the term dictionary, a term's 64-posting blocks with their chosen FOR
+widths and score bounds, and a query trace that reports the engine's own
+counters (blocks decoded, postings visited, docs scored) along with the top-k.
+
+```sh
+make fe-test                     # fixture + node test: JS parser vs the C engine
+python3 -m http.server -d tools/explorer 8000   # then open http://127.0.0.1:8000/
+```
+
+The JavaScript parser is a second implementation of the format, which is exactly
+the kind of thing that drifts. `make fe-test` builds a fixture with the C library,
+dumps the engine's own answers from `tools/explorer/fixture.c`, and requires the
+JS to reproduce df, posting counts, occurrence counts, line monotonicity and every
+traced top-k (docids and float scores). Nothing leaves the browser.
+
+Design notes live in [`feedback/`](feedback/) — numbered, one decision per file,
+with the verification gates and a decision log (the fidx-family convention).
+
 ## Quick start
 
 Build from source (gcc or any C11 compiler):

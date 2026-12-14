@@ -1,0 +1,8 @@
+{
+  "docs": 5,
+  "terms": 11,
+  "avg_len": 5.800000,
+  "doc_paths": ["src/alpha.rs", "src/beta.rs", "src/gamma.rs", "src/delta.rs", "src/empty.rs"],
+  "terms_sample": [{"term": "alpha", "df": 4}, {"term": "beta", "df": 4}, {"term": "gamma", "df": 3}, {"term": "delta", "df": 1}, {"term": "compute_magic", "df": 3}, {"term": "engine", "df": 2}, {"term": "compute", "df": 3}, {"term": "magic", "df": 3}],
+  "queries": [{"q": "alpha", "hits": [{"docid": 2, "score": 0.304885656}, {"docid": 1, "score": 0.283680320}, {"docid": 3, "score": 0.265232891}, {"docid": 0, "score": 0.210482985}]}, {"q": "beta", "hits": [{"docid": 0, "score": 0.315905601}, {"docid": 2, "score": 0.304885656}, {"docid": 1, "score": 0.283680320}, {"docid": 3, "score": 0.265232891}]}, {"q": "gamma", "hits": [{"docid": 2, "score": 0.771030843}, {"docid": 1, "score": 0.531498849}, {"docid": 3, "score": 0.496936083}]}, {"q": "compute_magic", "hits": [{"docid": 1, "score": 0.531498849}, {"docid": 3, "score": 0.496936083}, {"docid": 0, "score": 0.394357532}]}, {"q": "alpha beta", "hits": [{"docid": 2, "score": 0.609771311}, {"docid": 1, "score": 0.567360640}, {"docid": 3, "score": 0.530465782}, {"docid": 0, "score": 0.526388586}]}, {"q": "compute_magic beta", "hits": [{"docid": 1, "score": 0.815179169}, {"docid": 3, "score": 0.762168944}, {"docid": 0, "score": 0.710263133}]}]
+}

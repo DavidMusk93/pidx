@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>pidx Format Explorer — a snapshot, opened up</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./js/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-badge">pidx</span>
+        <span class="brand-title">Format Explorer</span>
+        <span class="brand-ver" id="brand-version">format 8</span>
+      </div>
+      <div class="topbar-actions">
+        <label class="btn btn-primary" for="file-input">Open .pidx</label>
+        <input id="file-input" type="file" accept=".pidx,application/octet-stream" hidden>
+        <button id="btn-crc" class="btn btn-ghost" type="button" disabled>Verify CRC32C</button>
+        <button id="btn-theme" class="btn btn-icon" type="button" title="Toggle theme">◐</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section id="empty" class="hero">
+      <div class="hero-card" id="dropzone">
+        <div class="hero-icon">◈</div>
+        <h1>An immutable snapshot, opened up</h1>
+        <p>A <code>.pidx</code> file is a 64-byte header, a section directory, and
+          seven sections: the doc store, 64-posting blocks, occurrence streams,
+          per-doc line transitions and a front-coded term dictionary. Drop one
+          here to see the space map, walk the dictionary, decode a term's blocks,
+          and trace a query exactly the way the reader runs it.</p>
+        <p class="hero-note">Read in the browser, 100% client-side. Nothing is uploaded.</p>
+        <label class="btn btn-primary btn-lg" for="file-input">Choose .pidx file</label>
+      </div>
+    </section>
+
+    <section id="file-view" hidden>
+      <div class="grid">
+        <article class="card span-2" id="overview-card">
+          <h2>Snapshot</h2>
+          <div class="kv" id="overview-kv"></div>
+          <div class="spacemap" id="spacemap"></div>
+          <div class="legend" id="spacemap-legend"></div>
+        </article>
+
+        <article class="card" id="sections-card">
+          <h2>Sections</h2>
+          <table class="tbl" id="sections-table"></table>
+        </article>
+
+        <article class="card span-2" id="terms-card">
+          <h2>Term dictionary</h2>
+          <div class="row">
+            <input id="term-search" class="input" type="search"
+                   placeholder="filter terms (substring, or prefix with ^)">
+            <span class="muted" id="term-count"></span>
+          </div>
+          <div class="termlist" id="term-list"></div>
+        </article>
+
+        <article class="card span-2" id="term-detail">
+          <h2>Term</h2>
+          <div class="muted" id="term-hint">Pick a term on the left.</div>
+          <div id="term-body" hidden>
+            <div class="kv" id="term-kv"></div>
+            <table class="tbl" id="block-table"></table>
+            <h3>Postings of the first block</h3>
+            <table class="tbl" id="posting-table"></table>
+          </div>
+        </article>
+
+        <article class="card span-2" id="trace-card">
+          <h2>Trace a query</h2>
+          <div class="row">
+            <input id="query-input" class="input" type="text"
+                   placeholder="alpha beta · compute_magic · engine" value="alpha beta">
+            <input id="k-input" class="input narrow" type="number" min="1" max="50" value="10">
+            <button id="btn-trace" class="btn btn-primary" type="button">Trace</button>
+          </div>
+          <div id="trace-out" class="trace"></div>
+        </article>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
