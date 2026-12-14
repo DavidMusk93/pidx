@@ -181,6 +181,22 @@ stored max tf had no reader at all. Aligned query medians did not regress
 (`term_99` 1.90×, `term100` 3.29×, `term_3` 3.14×, `term_999` 2.17×, AND 1.04×)
 and the auto-bench p999 improved from 0.45 ms to 0.44 ms.
 
-What is left in POST is the two FOR streams, which are already the data itself;
-squeezing them further means exception coding (PForDelta) and pays in decode
-branches, so it stays gated behind a measured headroom check.
+### 8.1 Exception coding is rejected by measurement
+
+`make for-headroom` costs PForDelta-style coding against the shipped blocks:
+a value at or above `2^b` goes to an exception list, the rest keep `b` bits,
+and the exception set pays one bitmap plus 32 bits per exception. Best `b` is
+chosen per block, so the model is generous to the alternative.
+
+| Corpus | Current FOR | Best PForDelta | Result |
+| --- | ---: | ---: | ---: |
+| comparison (8.3 M postings) | 7.37 MiB | 7.99 MiB | **8.5 % worse** |
+| real headers (0.51 M postings) | 0.43 MiB | 0.43 MiB | 0.2 % worse |
+
+The distributions are already tight within a 64-posting block — one width fits
+them — so the exception bitmap plus 32-bit escapes cost more than the precision
+they buy. Same verdict as block-max WAND and the suffix bound: measured, then
+not built. The remaining distance to the entropy bound (2.6 bits/posting on doc
+ids versus the 4.5 bits spent) needs a different structure that also keeps
+random access — an Elias-Fano style docid directory — not a tweak to the
+current block format.

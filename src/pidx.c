@@ -2801,6 +2801,104 @@ int pidx_term_blocks(pidx_reader *r, const char *term, pidx_block_info *out,
     return nb > cap ? PIDX_ERR_NOMEM : PIDX_OK;
 }
 
+/* Diagnostic: how many bits would PForDelta-style exception coding save on
+ * the two POST entry streams, versus the current per-block uniform width?
+ * Costed per block from the artifact, so the answer is measured against the
+ * data that actually ships: a value >= 2^b goes to an exception list, the
+ * rest keep b bits, and the exception set costs one bitmap plus 32 bits per
+ * exception. */
+static uint64_t pfd_block_bits(const uint32_t *v, uint32_t n, uint32_t *b_out) {
+    uint32_t maxv = 0;
+    for (uint32_t i = 0; i < n; i++)
+        if (v[i] > maxv)
+            maxv = v[i];
+    uint32_t width = 0;
+    while ((maxv >> width) && width < 32)
+        width++;
+    if (width == 0)
+        width = 1;
+    uint64_t best = UINT64_MAX;
+    uint32_t best_b = width;
+    for (uint32_t b = 0; b <= width; b++) {
+        uint64_t lim = b >= 32 ? UINT64_MAX : ((uint64_t)1 << b);
+        uint64_t nexc = 0;
+        for (uint32_t i = 0; i < n; i++)
+            if ((uint64_t)v[i] >= lim)
+                nexc++;
+        uint64_t cost = (uint64_t)n + (uint64_t)n * b + nexc * 32;
+        if (cost < best) {
+            best = cost;
+            best_b = b;
+        }
+    }
+    if (b_out)
+        *b_out = best_b;
+    return best;
+}
+
+int pidx_for_headroom(const char *path, uint64_t *blocks, uint64_t *cur_gap_bits,
+                      uint64_t *pfd_gap_bits, uint64_t *cur_tf_bits,
+                      uint64_t *pfd_tf_bits) {
+    if (!path || !blocks || !cur_gap_bits || !pfd_gap_bits || !cur_tf_bits ||
+        !pfd_tf_bits)
+        return PIDX_ERR_ARG;
+    int err = 0;
+    pidx_reader *r = pidx_open(path, 0, &err);
+    if (!r)
+        return err ? err : PIDX_ERR_IO;
+    if (ensure_term_index(r) != 0) {
+        pidx_close(r);
+        return PIDX_ERR_FORMAT;
+    }
+    *blocks = 0;
+    *cur_gap_bits = *pfd_gap_bits = 0;
+    *cur_tf_bits = *pfd_tf_bits = 0;
+    char term_buf[PX_TERM_MAX + 1];
+    uint32_t gaps[PX_POST_BLOCK];
+    uint32_t tfs[PX_POST_BLOCK];
+    int rc = PIDX_OK;
+    for (uint32_t bi = 0; bi < r->n_blocks && rc == PIDX_OK; bi++) {
+        uint64_t boff = r->block_offs[bi];
+        uint32_t first_len = px_get_u32le(r->base + boff);
+        uint32_t n_entries = px_get_u32le(r->base + boff + 4 + first_len);
+        for (uint32_t x = 0; x < n_entries; x++) {
+            term_meta_t meta;
+            uint32_t tlen = 0;
+            if (decode_term_block_entry(r, (uint32_t)boff, x, term_buf, &tlen,
+                                        &meta) != 0) {
+                rc = PIDX_ERR_FORMAT;
+                break;
+            }
+            if (meta.inline_postings)
+                continue;
+            uint64_t off = meta.post_off, end = meta.post_off + meta.post_len;
+            uint32_t bidx = 0;
+            while (off + PX_POST_HDR <= end) {
+                const uint8_t *p = r->base + off;
+                uint32_t n = 0, entry_len = 0, occ_u = 0, first = 0, last_u = 0;
+                post_hdr_read(r, off, bidx++, meta.df, &n, &entry_len, &occ_u,
+                              &first, &last_u);
+                const uint8_t *ep = p + PX_POST_HDR;
+                const uint8_t *eend = ep + entry_len;
+                size_t u1 = unpack_for(ep, eend, n ? n - 1 : 0, gaps);
+                size_t u2 = u1 ? unpack_for(ep + u1, eend, n, tfs) : 0;
+                if (!u1 || !u2) {
+                    rc = PIDX_ERR_FORMAT;
+                    break;
+                }
+                *cur_gap_bits += (uint64_t)u1 * 8;
+                *cur_tf_bits += (uint64_t)u2 * 8;
+                *pfd_gap_bits += pfd_block_bits(gaps, n ? n - 1 : 0, NULL);
+                *pfd_tf_bits += pfd_block_bits(tfs, n, NULL);
+                (*blocks)++;
+                off += PX_POST_HDR + entry_len;
+            }
+        }
+    }
+    pidx_close(r);
+    return rc;
+}
+
 /* Information-theoretic accounting for one built index. Every number is
  * derived from the shipped artifact, so the cost model cannot drift from
  * the encoder: sections give the bytes actually spent, the term directory

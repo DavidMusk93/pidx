@@ -94,6 +94,13 @@ build/pidx-cost-model: bench/compare/cost_model.c build/libpidx.a
 
 cost-model: build/pidx-cost-model
 
+# PForDelta exception-coding headroom on the two POST entry streams. A saving
+# below 20 % means the current per-block uniform width already fits the data.
+build/pidx-for-headroom: bench/compare/for_headroom.c build/libpidx.a
+	$(CC) $(CFLAGS) $(INC) bench/compare/for_headroom.c build/libpidx.a -lm -o $@
+
+for-headroom: build/pidx-for-headroom
+
 bench: build/pidx-bench
 	@mkdir -p docs/reports
 	./build/pidx-bench docs/reports/benchmark-receipt.json

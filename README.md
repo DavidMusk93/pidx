@@ -85,8 +85,10 @@ and shows the artifact spends 1.54× that. Three derived fields are already gone
 the occurrence count (v0.28.0, `min(tf, 16)` by construction) and the line
 numbers (v0.29.0, derived from a per-doc line-transition table) and the
 per-block posting count plus an unread max-tf field in the block header
-(v0.31.0, header 28 → 16 bytes), taking the index from 31.0 to 24.2 MB. What remains is block-uniform FOR instead of
-entropy coding, and on real corpora the term dictionary (see §6 there).
+(v0.31.0, header 28 → 16 bytes), taking the index from 31.0 to 24.2 MB. What remains is the docid directory: the cost model spends 4.5 bits per posting
+on doc ids where the data carries 2.6, and exception coding was measured as
+*worse* (`make for-headroom`), so the next candidate is an Elias-Fano style
+directory rather than a tweak to the block format.
 
 Reproduce: `make compare` (aligned latency + recall), `make build-mem`
 (streaming build footprint), `make cost-model` (bytes vs bound).

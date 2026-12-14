@@ -164,6 +164,12 @@ int pidx_post_breakdown(const char *path, uint64_t *hdr_bytes,
                         uint64_t *gap_bytes, uint64_t *tf_bytes,
                         uint64_t *blocks, uint64_t *max_tf_used);
 
+/* Diagnostic: PForDelta exception-coding headroom on the two POST entry
+ * streams, in bits, measured from the shipped index. */
+int pidx_for_headroom(const char *path, uint64_t *blocks,
+                      uint64_t *cur_gap_bits, uint64_t *pfd_gap_bits,
+                      uint64_t *cur_tf_bits, uint64_t *pfd_tf_bits);
+
 /* Exhaustive reference scan for the ranked path: same tokenizer, idf and
  * BM25 terms as pidx_search, but every posting is decoded, every doc that
  * matches all terms is scored, and no block skipping / theta early exit /
