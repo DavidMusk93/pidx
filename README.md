@@ -13,8 +13,8 @@ trailing CRC32C, mmap reader with zero hot-path allocation.
                           |
                           v
 +--------------------------------------------------------------+
-| one .pidx file: STRN | DOCS | POST | POSI | TERM | dir | CRC  |
-| 64-posting blocks, FOR-packed, one score bound per block    |
+| one .pidx file: STRN | DOCS | POST | POSI | TERM | dir | CRC |
+| 64-posting blocks, FOR-packed, one score bound per block     |
 +--------------------------------------------------------------+
                           |
                           v
@@ -64,19 +64,19 @@ Host `benchmark-host`, gcc 12.2.0 `-O3`, tantivy 0.22.1 (1 writer thread),
 20 000 docs / 69 MB synthetic code-like corpus, 3 rounds × 1 000 iterations,
 3 repeats, medians.
 
-| Query class | pidx | tantivy | ratio |
-| --- | ---: | ---: | ---: |
-| single token, df 6.6 k (`term_99`) | 37.9 µs | 75.2 µs | **1.98× faster** |
-| single token, df 6.6 k (`term100`) | 40.6 µs | 76.1 µs | **1.87× faster** |
-| single token, df 15.6 k (`term_3`) | 50.8 µs | 156.9 µs | **3.09× faster** |
-| single token, df 6.6 k (`term_999`) | 34.2 µs | 74.6 µs | **2.18× faster** |
-| two-token AND (2 200 hits) | 263.7 µs | 265.4 µs | **1.01×** |
+| Query class                         | pidx     | tantivy  | ratio            |
+| ----------------------------------- | -------: | -------: | ---------------: |
+| single token, df 6.6 k (`term_99`)  | 37.9 µs  | 75.2 µs  | **1.98× faster** |
+| single token, df 6.6 k (`term100`)  | 40.6 µs  | 76.1 µs  | **1.87× faster** |
+| single token, df 15.6 k (`term_3`)  | 50.8 µs  | 156.9 µs | **3.09× faster** |
+| single token, df 6.6 k (`term_999`) | 34.2 µs  | 74.6 µs  | **2.18× faster** |
+| two-token AND (2 200 hits)          | 263.7 µs | 265.4 µs | **1.01×**        |
 
-| Index / build | pidx | tantivy | ratio |
-| --- | ---: | ---: | ---: |
-| index size | 21.8 MB | 22.1 MB | **0.99× (smaller)** |
-| build wall time | 5.4–5.8 s | 9.0–10.4 s | 0.55× |
-| build peak RSS | 55.8 MiB | 80.8 MiB | 0.69× |
+| Index / build   | pidx      | tantivy    | ratio               |
+| --------------- | --------: | ---------: | ------------------: |
+| index size      | 21.8 MB   | 22.1 MB    | **0.99× (smaller)** |
+| build wall time | 5.4–5.8 s | 9.0–10.4 s | 0.55×               |
+| build peak RSS  | 55.8 MiB  | 80.8 MiB   | 0.69×               |
 
 Where we trail, and why, is stated as a cost model rather than a claim:
 [`docs/cost-model.md`](docs/cost-model.md) derives the information-theoretic
@@ -107,6 +107,7 @@ make test        # deterministic seeded tests vs brute-force oracles
 make test-filc   # same suite under Fil-C (FILCC=path/to/filcc)
 make test-cli    # collection CLI smoke test (add/delete/query)
 make bench        # emits docs/reports/benchmark-receipt.json
+make lint-docs    # Markdown layout gate (flowkit md-lint) over hand-written docs
 ```
 
 Or use the prebuilt release bundle (Zig LLVM / `zig cc`):
@@ -160,16 +161,16 @@ needs its own `pidx_scratch`. No globals, no background threads.
 
 ## Layout
 
-| Path | Purpose |
-| --- | --- |
-| `include/pidx.h`, `include/pgraph.h` | Public APIs |
-| `src/pidx.c` | Index builder, mmap reader, BM25/BMW-lite search |
-| `src/pgraph.c` | CSR/CSC graph builder + reader |
-| `src/common.*` | CRC32C, varints, section-directory wire format |
-| `tests/dst.c` | Deterministic tests vs brute-force oracles |
-| `bench/bench.c` | Synthetic-corpus benchmark (see `docs/benchmark.md`) |
-| `docs/format.md`, `docs/graph.md` | Format spec and the graph-library decision |
-| `docs/comparison-tantivy.md` | Same-corpus comparison vs Tantivy 0.22.1 (receipt-rendered) |
+| Path                                 | Purpose                                                     |
+| ------------------------------------ | ----------------------------------------------------------- |
+| `include/pidx.h`, `include/pgraph.h` | Public APIs                                                 |
+| `src/pidx.c`                         | Index builder, mmap reader, BM25/BMW-lite search            |
+| `src/pgraph.c`                       | CSR/CSC graph builder + reader                              |
+| `src/common.*`                       | CRC32C, varints, section-directory wire format              |
+| `tests/dst.c`                        | Deterministic tests vs brute-force oracles                  |
+| `bench/bench.c`                      | Synthetic-corpus benchmark (see `docs/benchmark.md`)        |
+| `docs/format.md`, `docs/graph.md`    | Format spec and the graph-library decision                  |
+| `docs/comparison-tantivy.md`         | Same-corpus comparison vs Tantivy 0.22.1 (receipt-rendered) |
 
 Limits (v1): single-segment build holds postings in RAM; build
 concurrently with `pidx_builder_new2` segments + `pidx_merge` for

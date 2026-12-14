@@ -14,11 +14,11 @@ encoding can do better. The same argument applies per posting to the term
 frequency (`H(tf | term)`, measured empirically) and to positions (`log2 C(L, k)`
 for `k` occurrences inside a document of `L` tokens).
 
-| Quantity | Bound | Why |
-| --- | --- | --- |
-| doc ids | `Σ_terms log2 C(N, df_t)` | a doc set is one choice among `C(N, df_t)` |
-| term frequencies | `Σ_terms df_t · H(tf | t)` | empirical entropy, per term |
-| positions | `Σ_postings log2 C(L_d, k)` | `k` occurrences among `L_d` token slots |
+| Quantity         | Bound                       | Why                                        |
+| ---------------- | --------------------------- | ------------------------------------------ |
+| doc ids          | `Σ_terms log2 C(N, df_t)`   | a doc set is one choice among `C(N, df_t)` |
+| term frequencies | `Σ_terms df_t · H(tf \| t)` | empirical entropy, per term                |
+| positions        | `Σ_postings log2 C(L_d, k)` | `k` occurrences among `L_d` token slots    |
 
 These are bounds for the *same data*: they do not assume a codec. Anything a
 format spends above them is encoding overhead, and anything it cannot reach is
@@ -42,12 +42,12 @@ their values are derived from: POSI 15.45 → 12.98 MiB, LIDX 0.08 MiB on this
 corpus (its docs are nearly single-line; real code carries one transition per
 line, which is still far below one number per occurrence).
 
-| Stream | Spent | Bound | Overhead | Where it goes |
-| --- | ---: | ---: | ---: | --- |
-| doc ids + tf (POST, v0.28) | 10.86 MiB | 3.61 MiB | 3.0× | FOR width is chosen per 64-posting block from the block maximum; one large `tf` in a block widens all 64 entries |
-| ~~nocc stream~~ | ~~2.64 MiB~~ | 0 | — | removed: it is `min(tf, PX_OCC_STORE_CAP)` by construction |
-| positions (POSI) | 15.45 MiB | 11.20 MiB | 1.38× | each occurrence stores a token sequence **and** a line number, but the line is a function of the sequence |
-| directory / docs / strings | 0.65 MiB | — | — | fixed per-term and per-doc metadata |
+| Stream                     | Spent        | Bound     | Overhead | Where it goes                                                                                                    |
+| -------------------------- | -----------: | --------: | -------: | ---------------------------------------------------------------------------------------------------------------- |
+| doc ids + tf (POST, v0.28) | 10.86 MiB    | 3.61 MiB  | 3.0×     | FOR width is chosen per 64-posting block from the block maximum; one large `tf` in a block widens all 64 entries |
+| ~~nocc stream~~            | ~~2.64 MiB~~ | 0         | —        | removed: it is `min(tf, PX_OCC_STORE_CAP)` by construction                                                       |
+| positions (POSI)           | 15.45 MiB    | 11.20 MiB | 1.38×    | each occurrence stores a token sequence **and** a line number, but the line is a function of the sequence        |
+| directory / docs / strings | 0.65 MiB     | —         | —        | fixed per-term and per-doc metadata                                                                              |
 
 Two conclusions follow directly, and neither needed a benchmark:
 
@@ -66,11 +66,11 @@ bytes. The bound is the postings of the driving (rarest) term plus the blocks it
 forces open in the others; every byte read costs decode time at roughly 1 bit
 per cycle for FOR unpacking.
 
-| Class | Work now | Work bound | Latency | Bound-limited by |
-| --- | --- | --- | ---: | --- |
-| single token, df 6.6 k | 28 of 104 blocks decoded, 1 792 postings | the blocks holding the top-k competitors | 37–53 µs | block-header skipping (already 71–83 % skipped) |
-| two-token AND | 6 561 driver postings + 207 blocks | driver postings + overlap verification | 246–262 µs | memorialized by A2; now at parity |
-| build | 55.8 MiB peak, 5.4 s | encoded bytes ≈ 31 MB | — | block-at-a-time encoding (done) |
+| Class                  | Work now                                 | Work bound                               | Latency    | Bound-limited by                                |
+| ---------------------- | ---------------------------------------- | ---------------------------------------- | ---------: | ----------------------------------------------- |
+| single token, df 6.6 k | 28 of 104 blocks decoded, 1 792 postings | the blocks holding the top-k competitors | 37–53 µs   | block-header skipping (already 71–83 % skipped) |
+| two-token AND          | 6 561 driver postings + 207 blocks       | driver postings + overlap verification   | 246–262 µs | memorialized by A2; now at parity               |
+| build                  | 55.8 MiB peak, 5.4 s                     | encoded bytes ≈ 31 MB                    | —          | block-at-a-time encoding (done)                 |
 
 So the remaining engine work is not "make it faster": it is "spend fewer bits
 per posting, then the decode cost follows". That is why A5 (index size) is now
@@ -78,13 +78,13 @@ the frontier, and why A6 (parallelism) and A7 (decode throughput) come after.
 
 ## 4. Frontier items, priced by the model
 
-| # | Change | Modelled saving | Risk |
-| --- | --- | --- | --- |
-| A5a | **done in v0.29.0**: line numbers derived from a per-doc line-transition table | POSI 15.45 → 12.98 MiB, LIDX +0.08 MiB (synthetic) / +0.50 MiB (real headers corpus) | matches the model in direction, not in size: the saving depends on how many lines a corpus has |
-| A5b | **done in v0.28.0**: `nocc` was not moved to its own stream but removed — it is derivable from `tf` | POST 13.50 → 10.86 MiB (measured) | none: fewer streams, fewer decodes |
-| A5c | per-stream bit width heuristics (split hot/cold within a block) | POST −1…2 MiB | more headers, slower random access |
-| A6 | intra-query parallelism | latency ÷ cores at 4 threads | coordination; no format change |
-| A7 | decode throughput (unpack in 128-bit lanes) | up to 1.3× on decode-heavy queries | share of decode is 13 % of self time |
+| #   | Change                                                                                              | Modelled saving                                                                      | Risk                                                                                           |
+| --- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
+| A5a | **done in v0.29.0**: line numbers derived from a per-doc line-transition table                      | POSI 15.45 → 12.98 MiB, LIDX +0.08 MiB (synthetic) / +0.50 MiB (real headers corpus) | matches the model in direction, not in size: the saving depends on how many lines a corpus has |
+| A5b | **done in v0.28.0**: `nocc` was not moved to its own stream but removed — it is derivable from `tf` | POST 13.50 → 10.86 MiB (measured)                                                    | none: fewer streams, fewer decodes                                                             |
+| A5c | per-stream bit width heuristics (split hot/cold within a block)                                     | POST −1…2 MiB                                                                        | more headers, slower random access                                                             |
+| A6  | intra-query parallelism                                                                             | latency ÷ cores at 4 threads                                                         | coordination; no format change                                                                 |
+| A7  | decode throughput (unpack in 128-bit lanes)                                                         | up to 1.3× on decode-heavy queries                                                   | share of decode is 13 % of self time                                                           |
 
 Target after A5a+A5b: index ≈ 20–22 MB against tantivy's 22.1 MB, i.e. we stop
 being larger than the competitor while keeping a smaller builder footprint.
@@ -103,13 +103,13 @@ being larger than the competitor while keeping a smaller builder footprint.
 The same model on a dictionary-heavy real corpus shows where the remaining
 weight is:
 
-| Stream | Bytes | Share |
-| --- | ---: | ---: |
-| TERM (139 991 terms) | 3.43 MiB | 49 % |
-| POST | 1.76 MiB | 25 % |
-| POSI | 1.18 MiB | 17 % |
-| LIDX | 0.50 MiB | 7 % |
-| DOCS + STRN | 0.06 MiB | 1 % |
+| Stream               | Bytes    | Share |
+| -------------------- | -------: | ----: |
+| TERM (139 991 terms) | 3.43 MiB | 49 %  |
+| POST                 | 1.76 MiB | 25 %  |
+| POSI                 | 1.18 MiB | 17 %  |
+| LIDX                 | 0.50 MiB | 7 %   |
+| DOCS + STRN          | 0.06 MiB | 1 %   |
 
 Two conclusions the synthetic corpus could not give: first, on real code the
 term dictionary is the largest section, not the postings; second, the builder's
@@ -123,24 +123,24 @@ measured item, not a guess.
 `make build-mem` on the 140k-term corpus peaks at 110.5 MiB while the builder's
 live structures sum to about 30 MiB:
 
-| Structure | Live bytes | Note |
-| --- | ---: | --- |
-| term hash table (262 144 slots) | 13.9 MiB | `sizeof(bterm_t)` per slot, cleared slots included |
-| per-term posting slots (`small`) | 10.4 MiB | payload only; every term owns a heap block |
-| block accumulators (3 232 terms with df > 16) | 4.7 MiB | one open block per such term |
-| encoded POST/POSI buffers | 1.3 MiB | capacity, not content |
-| **measured peak** | **110.5 MiB** | |
+| Structure                                     | Live bytes    | Note                                               |
+| --------------------------------------------- | ------------: | -------------------------------------------------- |
+| term hash table (262 144 slots)               | 13.9 MiB      | `sizeof(bterm_t)` per slot, cleared slots included |
+| per-term posting slots (`small`)              | 10.4 MiB      | payload only; every term owns a heap block         |
+| block accumulators (3 232 terms with df > 16) | 4.7 MiB       | one open block per such term                       |
+| encoded POST/POSI buffers                     | 1.3 MiB       | capacity, not content                              |
+| **measured peak**                             | **110.5 MiB** |                                                    |
 
 The gap between live bytes and peak is allocator overhead plus fragmentation:
 ~140k term strings and ~140k small posting arrays are allocated, reallocated
 (two to four to eight slots) and freed one by one. Two attempts at this item
 were measured and only one survived:
 
-| Attempt | Real corpus peak | Verdict |
-| --- | ---: | --- |
-| v0.29 baseline | 111.2 MiB | reference |
-| raw varint stream per term (no posting array) | 129.8 MiB | **rejected**: one heap block per term plus growth churn cost more than the structures it replaced |
-| accumulator drops the per-posting count array | 110.5 MiB | kept (smaller live bytes, simpler) |
+| Attempt                                       | Real corpus peak | Verdict                                                                                           |
+| --------------------------------------------- | ---------------: | ------------------------------------------------------------------------------------------------- |
+| v0.29 baseline                                | 111.2 MiB        | reference                                                                                         |
+| raw varint stream per term (no posting array) | 129.8 MiB        | **rejected**: one heap block per term plus growth churn cost more than the structures it replaced |
+| accumulator drops the per-posting count array | 110.5 MiB        | kept (smaller live bytes, simpler)                                                                |
 
 The fix this model points at is a pooled term store, not another local tweak:
 one arena for term strings, one arena for posting slots, and a table of offsets
@@ -149,11 +149,11 @@ never-moving 64 KiB chunks, posting slots and their occurrence pairs in one
 geometric arena, and the hash-table entry shrank from 104 to 48 bytes by moving
 the two block buffers into a side array.
 
-| Measurement (140k-term corpus) | Before | After |
-| --- | ---: | ---: |
-| build peak RSS | 110.5 MiB | **61.7 MiB** |
-| build wall time | 1.7 s | 0.80–0.85 s |
-| index bytes | 7 274 204 | 7 274 204 (identical) |
+| Measurement (140k-term corpus) | Before    | After                 |
+| ------------------------------ | --------: | --------------------: |
+| build peak RSS                 | 110.5 MiB | **61.7 MiB**          |
+| build wall time                | 1.7 s     | 0.80–0.85 s           |
+| index bytes                    | 7 274 204 | 7 274 204 (identical) |
 
 The synthetic corpus is unchanged in bytes and in the same range in time
 (4.7–6.1 s), so the win is specific to dictionary-heavy corpora — which is the
@@ -169,11 +169,11 @@ taken only after its occurrence bytes have been appended.
 `pidx_post_breakdown()` splits the POST section so the next encoding step is
 priced rather than guessed (comparison corpus):
 
-| Part | Before v7 | After v7 | Share of POST |
-| --- | ---: | ---: | ---: |
-| block headers (130 946 blocks) | 3.50 MiB (28 B each) | **2.00 MiB (16 B each)** | 21 % |
-| docid gap streams | 4.71 MiB | 4.71 MiB | 50 % |
-| tf streams | 2.66 MiB | 2.66 MiB | 28 % |
+| Part                           | Before v7            | After v7                 | Share of POST |
+| ------------------------------ | -------------------: | -----------------------: | ------------: |
+| block headers (130 946 blocks) | 3.50 MiB (28 B each) | **2.00 MiB (16 B each)** | 21 %          |
+| docid gap streams              | 4.71 MiB             | 4.71 MiB                 | 50 %          |
+| tf streams                     | 2.66 MiB             | 2.66 MiB                 | 28 %          |
 
 The header was the single largest cut available without touching the decoders:
 the per-block posting count is `min(64, df - 64·block)` — derived — and the

@@ -26,21 +26,21 @@ This page never recomputes candidate metrics; it restates the receipt.
 
 ## Headline numbers
 
-| | pidx | Tantivy |
-| --- | --- | --- |
-| Build (single thread) | 7.1 s | 8.8 s |
-| Index size | 27,332,460 B | 22,119,319 B |
-| Terms | 1249 | ~1249 |
+|                       | pidx         | Tantivy      |
+| --------------------- | ------------ | ------------ |
+| Build (single thread) | 7.1 s        | 8.8 s        |
+| Index size            | 27,332,460 B | 22,119,319 B |
+| Terms                 | 1249         | ~1249        |
 
 ## Query latency (median µs, top-10)
 
-| Query | pidx | Tantivy | Speedup (T/p) | Recall@10 vs Tantivy |
-| --- | --- | --- | --- | --- |
-| `term_99` | 1475 | 502 | 0.34 | 1.0 |
-| `term100` | 259 | 77 | 0.3 | 0.9 |
-| `term_3` | 812 | 615 | 0.76 | 1.0 |
-| `term_999` | 879 | 473 | 0.54 | 1.0 |
-| `term100 term_99` | 1748 | 436 | 0.25 | 1.0 |
+| Query             | pidx | Tantivy | Speedup (T/p) | Recall@10 vs Tantivy |
+| ----------------- | ---- | ------- | ------------- | -------------------- |
+| `term_99`         | 1475 | 502     | 0.34          | 1.0                  |
+| `term100`         | 259  | 77      | 0.3           | 0.9                  |
+| `term_3`          | 812  | 615     | 0.76          | 1.0                  |
+| `term_999`        | 879  | 473     | 0.54          | 1.0                  |
+| `term100 term_99` | 1748 | 436     | 0.25          | 1.0                  |
 
 ## Reading the result honestly
 
@@ -73,21 +73,21 @@ sorted-path order, `file%05d.txt` copies; receipt
 `bench/compare/comparison-corpus-real-receipt.json`). Real identifier
 queries; line deltas >1 occur here (unlike the synthetic corpus).
 
-| | pidx | Tantivy |
-| --- | --- | --- |
-| Build (single thread) | 2.4 s | 2.4 s |
-| Index size | 7,971,108 B | 3,932,089 B |
+|                       | pidx        | Tantivy     |
+| --------------------- | ----------- | ----------- |
+| Build (single thread) | 2.4 s       | 2.4 s       |
+| Index size            | 7,971,108 B | 3,932,089 B |
 
-| Query | pidx µs | Tantivy µs | Speedup (T/p) | Recall@10 |
-| --- | --- | --- | --- | --- |
-| `pidx_builder_add_doc` | 48 | 17 | 0.35 | 1.0 |
-| `inverted_index` | 31 | 11 | 0.34 | 1.0 |
-| `search_json` | 64 | 14 | 0.23 | 1.0 |
-| `BM25` | 1 | 4 | 2.82 | 1.0 |
-| `tokenize` | 3 | 8 | 2.94 | 0.9 |
-| `merge_flush_block` | 46 | 13 | 0.28 | 1.0 |
-| `normalize_rel_path` | 77 | 14 | 0.18 | 1.0 |
-| `AppState` | 45 | 13 | 0.29 | 1.0 |
+| Query                  | pidx µs | Tantivy µs | Speedup (T/p) | Recall@10 |
+| ---------------------- | ------- | ---------- | ------------- | --------- |
+| `pidx_builder_add_doc` | 48      | 17         | 0.35          | 1.0       |
+| `inverted_index`       | 31      | 11         | 0.34          | 1.0       |
+| `search_json`          | 64      | 14         | 0.23          | 1.0       |
+| `BM25`                 | 1       | 4          | 2.82          | 1.0       |
+| `tokenize`             | 3       | 8          | 2.94          | 0.9       |
+| `merge_flush_block`    | 46      | 13         | 0.28          | 1.0       |
+| `normalize_rel_path`   | 77      | 14         | 0.18          | 1.0       |
+| `AppState`             | 45      | 13         | 0.29          | 1.0       |
 
 On real identifiers pidx wins the two rare-single-token queries
 (~2.9×) and trails 3–5× on multi-view identifier queries — the same

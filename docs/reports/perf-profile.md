@@ -8,17 +8,17 @@ CPU seconds under -pg instrumentation (relative shares, not absolute).
 
 ## Before (v0.7.0) vs after (v0.8.0 perf iteration)
 
-| Function | Before % | After % | Δ |
-| --- | --- | --- | --- |
-| pidx_search (self) | 28.4 | 35.6 | share up (total fell) |
-| pidx_builder_add_doc | 24.8 | 23.3 | - |
-| pack_for | 10.4 | 8.9 | clz bitlength |
-| pidx_builder_finish (self) | 9.6 | 6.8 | single-pass norm+pack |
-| tok_cmp (qsort cmp) | 7.7 | 7.2 | - |
-| unpack_for | 6.4 | 4.1 | noccs skip |
-| cursor_decode (self) | 3.2 | 4.1 | share up (total fell) |
-| px_get_u32le | 3.0 | 2.0 | fewer header walks |
-| **Total CPU** | **6.91 s** | **5.42 s** | **-22%** |
+| Function                   | Before %   | After %    | Δ                     |
+| -------------------------- | ---------- | ---------- | --------------------- |
+| pidx_search (self)         | 28.4       | 35.6       | share up (total fell) |
+| pidx_builder_add_doc       | 24.8       | 23.3       | -                     |
+| pack_for                   | 10.4       | 8.9        | clz bitlength         |
+| pidx_builder_finish (self) | 9.6        | 6.8        | single-pass norm+pack |
+| tok_cmp (qsort cmp)        | 7.7        | 7.2        | -                     |
+| unpack_for                 | 6.4        | 4.1        | noccs skip            |
+| cursor_decode (self)       | 3.2        | 4.1        | share up (total fell) |
+| px_get_u32le               | 3.0        | 2.0        | fewer header walks    |
+| **Total CPU**              | **6.91 s** | **5.42 s** | **-22%**              |
 
 ## Adjudication
 
@@ -41,13 +41,13 @@ Changes: per-doc hash grouping replaces qsort+tok_cmp (tok_cmp gone
 from profile); pack_for selects width via suffix-summed histogram
 and writes through a reserve-once raw cursor; px_buf_push inlined.
 
-| Function | After r2 % | Note |
-| --- | --- | --- |
-| pidx_builder_add_doc | 33.6 | now includes hash grouping inline |
-| pidx_search | 27.8 | unchanged core loop |
-| pidx_builder_finish | 12.4 | term sort + write/CRC recompute |
-| pack_for | 6.4 | was 10.4 before round 1 |
-| tok_cmp | — | eliminated by hash grouping |
+| Function             | After r2 % | Note                              |
+| -------------------- | ---------- | --------------------------------- |
+| pidx_builder_add_doc | 33.6       | now includes hash grouping inline |
+| pidx_search          | 27.8       | unchanged core loop               |
+| pidx_builder_finish  | 12.4       | term sort + write/CRC recompute   |
+| pack_for             | 6.4        | was 10.4 before round 1           |
+| tok_cmp              | —          | eliminated by hash grouping       |
 
 auto_bench round 2 (baseline v0.7.0 binary vs round-2 candidate,
 identical digest required): **pass, margin 38.97%** (gate 2.0%);
@@ -156,10 +156,10 @@ to a separate POSI section (block order, addressed by per-term
 so the ranked scan walks a contiguous half-size stream and POSI
 pages are never faulted in unless phrase mode asks for them.
 
-| Corpus | POST before | POST after | POSI |
-| --- | --- | --- | --- |
+| Corpus         | POST before   | POST after    | POSI    |
+| -------------- | ------------- | ------------- | ------- |
 | real 923 files | 6.99 MB (87%) | 3.01 MB (37%) | 3.99 MB |
-| synthetic 20k | 30.4 MB (98%) | 14.2 MB (46%) | 16.2 MB |
+| synthetic 20k  | 30.4 MB (98%) | 14.2 MB (46%) | 16.2 MB |
 
 auto_bench round 14 vs v0.15.0: **pass +10.54%** (duration
 15.03 s -> 13.60 s, identical digest on all five queries).
@@ -176,11 +176,11 @@ POST bytes were headers**. Terms with df<=4 now store postings
 inline (compact varint stream, no block, no POSI entry; df bit
 31 marks the mode).
 
-| Metric (real corpus, 923 files) | before | after |
-| --- | --- | --- |
-| Total index | 8.05 MB | **5.74 MB (-29%)** |
-| POST | 3.01 MB | **1.50 MB (-50%)** |
-| POSI | 3.99 MB | 3.00 MB |
+| Metric (real corpus, 923 files) | before  | after              |
+| ------------------------------- | ------- | ------------------ |
+| Total index                     | 8.05 MB | **5.74 MB (-29%)** |
+| POST                            | 3.01 MB | **1.50 MB (-50%)** |
+| POSI                            | 3.99 MB | 3.00 MB            |
 
 Adjudication (both receipts kept):
 - **real corpus: pass, candidate +3.32%** (1.068 s -> 1.034 s,
@@ -196,12 +196,12 @@ ranking change, which also shrinks the ranked working set further.
 
 Threshold sweep on the real corpus:
 
-| T | index | p50 | p95 | build |
-| --- | --- | --- | --- | --- |
-| 4 | 5.74 MB | 0.0197 | 0.0537 | 0.46 |
-| 8 | 5.58 MB | 0.0197 | 0.0544 | 0.47 |
-| **16** | **5.49 MB** | 0.0200 | 0.0541 | 0.49 |
-| 32 | 5.44 MB | **0.0495** | **0.1074** | **0.91** |
+| T      | index       | p50        | p95        | build    |
+| ------ | ----------- | ---------- | ---------- | -------- |
+| 4      | 5.74 MB     | 0.0197     | 0.0537     | 0.46     |
+| 8      | 5.58 MB     | 0.0197     | 0.0544     | 0.47     |
+| **16** | **5.49 MB** | 0.0200     | 0.0541     | 0.49     |
+| 32     | 5.44 MB     | **0.0495** | **0.1074** | **0.91** |
 
 T=32 doubles build and 2.5x's latency: larger inline streams lose
 block-level skipping. T=16 keeps latency flat and takes a further
@@ -219,11 +219,11 @@ Shipped as a storage win only; no throughput claim is made.
 
 Two variants were built and both lost the adjudication:
 
-| Variant | TERM bytes | Real index | Real p50 | Verdict |
-| --- | --- | --- | --- | --- |
-| v0.18.0 baseline | 1.21 MB | 5.49 MB | 0.0197 ms | shipped |
-| A: varint len + derived post_off, occ_base dropped for inline | 0.74 MB | 5.01 MB (-8.6%) | 1.080 s vs 1.028 s | **rejected** |
-| B: fixed-width 12 B inline / 16 B block, absolute offsets | 0.95 MB | 5.33 MB (-3.0%) | 0.0240 ms (**+20%**) | **rejected** |
+| Variant                                                       | TERM bytes | Real index      | Real p50             | Verdict      |
+| ------------------------------------------------------------- | ---------- | --------------- | -------------------- | ------------ |
+| v0.18.0 baseline                                              | 1.21 MB    | 5.49 MB         | 0.0197 ms            | shipped      |
+| A: varint len + derived post_off, occ_base dropped for inline | 0.74 MB    | 5.01 MB (-8.6%) | 1.080 s vs 1.028 s   | **rejected** |
+| B: fixed-width 12 B inline / 16 B block, absolute offsets     | 0.95 MB    | 5.33 MB (-3.0%) | 0.0240 ms (**+20%**) | **rejected** |
 
 Variant A's varint parsing and offset accumulation sit on the
 per-term lookup hot path. Variant B removed the varint but the
@@ -247,10 +247,10 @@ them no-ops for cursors already positioned ahead of the candidate.
 The fused scoring loop now compares the cursor's current docid
 inline and seeks only when strictly behind.
 
-| Corpus | before p50 | after p50 | auto_bench |
-| --- | --- | --- | --- |
-| real (923 files) | 0.0197 ms | **0.0170 ms (-14%)** | **pass +6.44%** (p95 0.0432 -> 0.0368) |
-| synthetic 20k | — | — | **pass +6.11%** (p95 1.233 -> 1.138 ms) |
+| Corpus           | before p50 | after p50            | auto_bench                              |
+| ---------------- | ---------- | -------------------- | --------------------------------------- |
+| real (923 files) | 0.0197 ms  | **0.0170 ms (-14%)** | **pass +6.44%** (p95 0.0432 -> 0.0368)  |
+| synthetic 20k    | —          | —                    | **pass +6.11%** (p95 1.233 -> 1.138 ms) |
 
 ### Rejected in the same session: superblock skip tier (SBK)
 
@@ -279,17 +279,17 @@ graph shows. Both engines are sampled in the identical query phase.
 
 ### The comparison (synthetic 20k corpus, query phase)
 
-| Engine | top of the profile |
-| --- | --- |
-| pidx | `pidx_search` 61.8% self (BM25 arithmetic + top-k heap + candidate bookkeeping), `unpack_for` 22.0% self, `cursor_seek_to` 25.1% incl, `cursor_decode` 28.0% incl |
-| Tantivy | `Searcher::search` 100% incl, `TopScoreCollector` 98.4%, `boolean_weight` 98.4%, `Intersection` 61.7% |
+| Engine  | top of the profile                                                                                                                                                |
+| ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| pidx    | `pidx_search` 61.8% self (BM25 arithmetic + top-k heap + candidate bookkeeping), `unpack_for` 22.0% self, `cursor_seek_to` 25.1% incl, `cursor_decode` 28.0% incl |
+| Tantivy | `Searcher::search` 100% incl, `TopScoreCollector` 98.4%, `boolean_weight` 98.4%, `Intersection` 61.7%                                                             |
 
 Real corpus (923 files) made the difference obvious:
 
-| Engine | top of the profile |
-| --- | --- |
-| pidx | **`decode_term_block_entry` 31.6% self**, `pidx_search` 63.2% self |
-| Tantivy | `Searcher::search` 92.3%, `TopScoreCollector` 53.9% |
+| Engine  | top of the profile                                                 |
+| ------- | ------------------------------------------------------------------ |
+| pidx    | **`decode_term_block_entry` 31.6% self**, `pidx_search` 63.2% self |
+| Tantivy | `Searcher::search` 92.3%, `TopScoreCollector` 53.9%                |
 
 Tantivy is a pull-based `DocSet`/`Intersection` iterator with a
 one-pass collector; our cost was concentrated in the front-coded
@@ -301,10 +301,10 @@ Every 8th entry now stores a full key and each block carries a
 `u16` restart offset table (2 * 32/8 = 8 bytes per block — the same
 page as the block), so a lookup decodes at most 8 keys.
 
-| Corpus | result |
-| --- | --- |
-| synthetic | **pass +29.07%** (18.91 s -> 14.65 s, p95 1.303 -> 1.127 ms) |
-| real | **pass +16.75% / +13.92%** on two of three repeats (1.116 s -> 0.956 s, p95 0.0430 -> 0.0397); one repeat excluded by the MAD gate (0.1156 > 0.10) because that corpus runs for only ~1 s |
+| Corpus    | result                                                                                                                                                                                    |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| synthetic | **pass +29.07%** (18.91 s -> 14.65 s, p95 1.303 -> 1.127 ms)                                                                                                                              |
+| real      | **pass +16.75% / +13.92%** on two of three repeats (1.116 s -> 0.956 s, p95 0.0430 -> 0.0397); one repeat excluded by the MAD gate (0.1156 > 0.10) because that corpus runs for only ~1 s |
 
 Take-away for the next round: with the dictionary fixed, the profile
 moves back to `pidx_search` self-time (BM25 arithmetic + heap), which
@@ -317,14 +317,14 @@ top-k structure) has to go next.
 
 `gprof -l` on the query phase (synthetic, 3000 iters):
 
-| line | share | code |
-| --- | --- | --- |
-| 2431 | 2.9% | pivot: insertion sort of cursors by lower bound |
-| 2457-2462 | 7.8% | pivot: suffix-bound walk + prefix test |
-| 2461/2462 | 4.9% | pivot bounds |
-| 2049/2055 | 4.0% | `cursor_seek_to` inner loops |
-| **2552** | **2.3%** | `bm25_with_k` (the actual BM25 score) |
-| 1854 | 12.2% | `bm25_k` — a division computed for **every candidate** |
+| line      | share    | code                                                   |
+| --------- | -------- | ------------------------------------------------------ |
+| 2431      | 2.9%     | pivot: insertion sort of cursors by lower bound        |
+| 2457-2462 | 7.8%     | pivot: suffix-bound walk + prefix test                 |
+| 2461/2462 | 4.9%     | pivot bounds                                           |
+| 2049/2055 | 4.0%     | `cursor_seek_to` inner loops                           |
+| **2552**  | **2.3%** | `bm25_with_k` (the actual BM25 score)                  |
+| 1854      | 12.2%    | `bm25_k` — a division computed for **every candidate** |
 
 So BM25 scoring was ~14% of query time; the rest was candidate
 generation bookkeeping. Two fixes: lazy `cand_k` (computed only for
@@ -348,10 +348,10 @@ oracle; that is now the top item.**
 The pivot is removed. Ranked search is the plain docid-merge AND,
 with bound skipping only where provably safe (single-term path).
 
-| variant | synthetic p50 | real p50 | correctness |
-| --- | --- | --- | --- |
-| with pivot (v0.20) | 0.423 ms | 0.0153 ms | **unsound** (drops hits) |
-| no pivot (v0.21) | 0.860 ms | 0.016 ms | sound |
+| variant            | synthetic p50 | real p50  | correctness              |
+| ------------------ | ------------- | --------- | ------------------------ |
+| with pivot (v0.20) | 0.423 ms      | 0.0153 ms | **unsound** (drops hits) |
+| no pivot (v0.21)   | 0.860 ms      | 0.016 ms  | sound                    |
 
 Recall@10 vs Tantivy is 0.9-1.0 in both, so the unsound version was
 not obviously wrong from the outside — exactly why the incident

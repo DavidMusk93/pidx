@@ -35,20 +35,20 @@ This page is rendered from the receipt; it never recomputes metrics.
 Protocol: 3 rounds × 200 iterations per query, top-10; stability gate
 relMAD ≤ 0.10 (violations are flagged, not hidden).
 
-| Metric | Value |
-| --- | --- |
-| Build | 13.67 s (5.05 MB/s), single-threaded |
-| Index size | 35,511,956 bytes (0.514× corpus) |
-| Open (CRC verified, suffix lazy) | 29.1 ms median |
-| Terms / avg doc length | 1,249 views / 663 tokens |
+| Metric                           | Value                                |
+| -------------------------------- | ------------------------------------ |
+| Build                            | 13.67 s (5.05 MB/s), single-threaded |
+| Index size                       | 35,511,956 bytes (0.514× corpus)     |
+| Open (CRC verified, suffix lazy) | 29.1 ms median                       |
+| Terms / avg doc length           | 1,249 views / 663 tokens             |
 
-| Query | p50 µs | p95 µs | Median µs | relMAD | Stable | Brute scan µs | Docs matched | Blocks skip/seen | Docs scored |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `term100` † | 281 | 727 | 384 | 0.135 | **no** | 62,946 | 6,488 | 26/52 | 3,328 |
-| `term_99` | 1,733 | 1,980 | 1,960 | 0.093 | yes | 67,325 | 10,902 | 113/259 | 2,802 |
-| `term_999` | 1,600 | 2,488 | 1,740 | 0.026 | yes | 81,824 | 6,593 | 118/249 | 2,560 |
-| `term_3` (df = all) | 1,478 | 2,215 | 1,501 | 0.013 | yes | 6,409 | 20,000 | 179/265 | 4,352 |
-| `term100 term_99` (AND) | 2,786 | 3,835 | 3,034 | 0.036 | yes | 58,777 | 0 (substring) | 0/312 | 2,200 |
+| Query                   | p50 µs | p95 µs | Median µs | relMAD | Stable | Brute scan µs | Docs matched  | Blocks skip/seen | Docs scored |
+| ----------------------- | ------ | ------ | --------- | ------ | ------ | ------------- | ------------- | ---------------- | ----------- |
+| `term100` †             | 281    | 727    | 384       | 0.135  | **no** | 62,946        | 6,488         | 26/52            | 3,328       |
+| `term_99`               | 1,733  | 1,980  | 1,960     | 0.093  | yes    | 67,325        | 10,902        | 113/259          | 2,802       |
+| `term_999`              | 1,600  | 2,488  | 1,740     | 0.026  | yes    | 81,824        | 6,593         | 118/249          | 2,560       |
+| `term_3` (df = all)     | 1,478  | 2,215  | 1,501     | 0.013  | yes    | 6,409         | 20,000        | 179/265          | 4,352       |
+| `term100 term_99` (AND) | 2,786  | 3,835  | 3,034     | 0.036  | yes    | 58,777        | 0 (substring) | 0/312            | 2,200       |
 
 † relMAD 0.135 exceeds the 0.10 gate on this run: treat the `term100`
 row as indicative only until a stable receipt replaces it.
@@ -95,27 +95,24 @@ skipping, no theta early exit and no cursor seeking.
 [query]
    |
    +--> [fast path: skip / early exit / seek] --> top10_fast
-   |                                                  |
+   |
    +--> [reference: full posting scan, no bounds] --> top10_ref
-                                                      |
-                                                      v
-                                          [docid + float score equal?]
-                                                      |
-                            +-------------------------+-------------------------+
-                            |                                                   |
-                         yes|                                                 no|
-                            v                                                   v
-              [receipt: oracle.match = true]              [exit 2 (bench) / 3 (compare)]
-              [arm stays eligible]                        [arm disqualified]
+                                                       |
+                                                       v
+                                               [docid + float score equal?]
+                                                       |
+                                                       +-- yes --> [receipt: oracle.match = true; arm eligible]
+                                                       |
+                                                       +-- no ---> [exit 2 bench / 3 compare; arm disqualified]
 ```
 
-| Property | Requirement |
-| --- | --- |
-| Compared | top-k docids **and** float scores, same order (score desc, docid asc) |
-| Fast path | `pidx_search`, i.e. whatever pruning the release ships |
-| Oracle | `pidx_search_reference`, full scan, fixed answer by construction |
-| On mismatch | `build/pidx-bench` exits 2, `build/pidx-compare` exits 3; auto-bench disqualifies the arm |
-| Receipt fields | `queries[].oracle.{match,reference_us,reference_docs_scored}`, `oracle_gate.all_match` |
+| Property       | Requirement                                                                               |
+| -------------- | ----------------------------------------------------------------------------------------- |
+| Compared       | top-k docids **and** float scores, same order (score desc, docid asc)                     |
+| Fast path      | `pidx_search`, i.e. whatever pruning the release ships                                    |
+| Oracle         | `pidx_search_reference`, full scan, fixed answer by construction                          |
+| On mismatch    | `build/pidx-bench` exits 2, `build/pidx-compare` exits 3; auto-bench disqualifies the arm |
+| Receipt fields | `queries[].oracle.{match,reference_us,reference_docs_scored}`, `oracle_gate.all_match`    |
 
 Regime coverage: the seeded `tests/dst.c` corpora top out at 400 docs, i.e.
 a saturated term spans a handful of 64-posting blocks, so bounds and early
@@ -138,11 +135,11 @@ The single-term path recomputed theta (the worst of the k current hits) after
 docs that could not enter the top-k. The multi-term path already gated both
 steps; this round makes the single-term path match:
 
-| Step | Before | After |
-| --- | --- | --- |
+| Step            | Before                  | After                             |
+| --------------- | ----------------------- | --------------------------------- |
 | Insert decision | full worst-scan per doc | O(1) reject when `score <= theta` |
-| Worst-scan | per doc | only on an actual replacement |
-| Theta recompute | per doc | only on an actual replacement |
+| Worst-scan      | per doc                 | only on an actual replacement     |
+| Theta recompute | per doc                 | only on an actual replacement     |
 
 Theta may lag the true worst hit between recomputes, which only makes the
 `idf * block_max_norm <= theta` block skip more conservative: skipping stays
@@ -151,11 +148,11 @@ result digest is untouched (`bc0895...`, identical for both arms).
 
 Evidence:
 
-| Artifact | Result |
-| --- | --- |
-| Per-query bench (`docs/reports/benchmark-receipt-r22.json`) | `term100` 159.7 → 41.6 µs median (3.8×); other classes 1–3%; oracle match on all five queries |
-| Auto-bench (`docs/reports/auto-bench-report-r22.md`) | pass, +5.03% margin over 1af1ff4 (862 → 906 searches/s), both arms eligible, identical digest, MAD inside the 0.10 gate |
-| Oracle gate | `oracle_gate.all_match = true` in the round-22 bench receipt; both arms carry the exhaustive reference comparison |
+| Artifact                                                    | Result                                                                                                                  |
+| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Per-query bench (`docs/reports/benchmark-receipt-r22.json`) | `term100` 159.7 → 41.6 µs median (3.8×); other classes 1–3%; oracle match on all five queries                           |
+| Auto-bench (`docs/reports/auto-bench-report-r22.md`)        | pass, +5.03% margin over 1af1ff4 (862 → 906 searches/s), both arms eligible, identical digest, MAD inside the 0.10 gate |
+| Oracle gate                                                 | `oracle_gate.all_match = true` in the round-22 bench receipt; both arms carry the exhaustive reference comparison       |
 
 Known residual: pooled p99 in this receipt is 1.53 → 2.24 ms, i.e. the
 per-query win did not come with a tail-latency win on this run; the declared
@@ -191,12 +188,12 @@ walk extra posting lists and double count the occurrence's score mass.
 ```
 
 | Query (20k docs, same host) | v0.22 median | v0.23 median | tantivy (unaudited, see correction) |
-| --- | ---: | ---: | ---: |
-| `term_99` | 970 µs | 37 µs | 485 µs |
-| `term_3` | 2063 µs | 51 µs | 670 µs |
-| `term_999` | 1369 µs | 34 µs | 475 µs |
-| `term100` | 199 µs | 40 µs | 78 µs |
-| `term100 term_99` (AND) | 1227 µs | 401 µs | 503 µs |
+| --------------------------- | -----------: | -----------: | ----------------------------------: |
+| `term_99`                   | 970 µs       | 37 µs        | 485 µs                              |
+| `term_3`                    | 2063 µs      | 51 µs        | 670 µs                              |
+| `term_999`                  | 1369 µs      | 34 µs        | 475 µs                              |
+| `term100`                   | 199 µs       | 40 µs        | 78 µs                               |
+| `term100 term_99` (AND)     | 1227 µs      | 401 µs       | 503 µs                              |
 
 The v0.22 → v0.23 columns are a same-engine A/B and stand on their own. The
 tantivy column of that run does **not**: see the correction below.
@@ -238,19 +235,19 @@ this commit.
 
 Peak RSS for the 20 000-doc / 69 MB corpus build, sampled from `/proc`:
 
-| Arm | Peak RSS (median of 3) | Index bytes |
-| --- | ---: | ---: |
-| pidx builder | 564.7 MiB | 31.0 MB |
-| tantivy writer (1 thread) | 80.9 MiB | 22.1 MB |
+| Arm                       | Peak RSS (median of 3) | Index bytes |
+| ------------------------- | ---------------------: | ----------: |
+| pidx builder              | 564.7 MiB              | 31.0 MB     |
+| tantivy writer (1 thread) | 80.9 MiB               | 22.1 MB     |
 
 Instrumented breakdown at `pidx_builder_finish` (temporary probe, not in tree):
 
-| Component | Bytes | Note |
-| --- | ---: | --- |
+| Component                   | Bytes     | Note                                                          |
+| --------------------------- | --------: | ------------------------------------------------------------- |
 | `bposting_t` array capacity | 324.0 MiB | 10.6 M slots × 32 B (8.34 M live posts, doubling slack ~27 %) |
-| occurrence arena | 83.0 MiB | 10.84 M occ pairs × 8 B (`lines` + `seqs` u32) |
-| term table + doc slots | 0.3 MiB | 1 249 terms |
-| write buffers / doc store | ~30 MiB | index file assembled in memory |
+| occurrence arena            | 83.0 MiB  | 10.84 M occ pairs × 8 B (`lines` + `seqs` u32)                |
+| term table + doc slots      | 0.3 MiB   | 1 249 terms                                                   |
+| write buffers / doc store   | ~30 MiB   | index file assembled in memory                                |
 
 So the peak is architectural: 32 bytes per posting (two owned pointers and a
 count) plus one arena record per occurrence, all held until finish. A buddy
@@ -291,12 +288,12 @@ view-expanding its queries, so both engines resolve a query the same way.
 
 Aligned position (`bench/compare/comparison-receipt.json`):
 
-| Query | pidx | tantivy | ratio |
-| --- | ---: | ---: | ---: |
-| `term_99` | 43.8 µs | 82.3 µs | 1.88× |
-| `term100` | 59.8 µs | 87.4 µs | 1.46× |
-| `term_3` | 109.0 µs | 185.2 µs | 1.70× |
-| `term_999` | 54.6 µs | 76.8 µs | 1.41× |
+| Query             | pidx     | tantivy  | ratio     |
+| ----------------- | -------: | -------: | --------: |
+| `term_99`         | 43.8 µs  | 82.3 µs  | 1.88×     |
+| `term100`         | 59.8 µs  | 87.4 µs  | 1.46×     |
+| `term_3`          | 109.0 µs | 185.2 µs | 1.70×     |
+| `term_999`        | 54.6 µs  | 76.8 µs  | 1.41×     |
 | `term100 term_99` | 941.5 µs | 260.7 µs | **0.28×** |
 
 **Multi-term block-max pruning is dead on arrival — measured, not assumed.**
@@ -319,12 +316,12 @@ header when the target lies past them. Visit order stays ascending by docid and
 scores are summed in cursor order, so the ranking (and the digest `9fd7…`) is
 unchanged, and the exhaustive oracle stays green.
 
-| Measurement | v0.24 (merge) | v0.25 (driver) |
-| --- | ---: | ---: |
-| AND class, aligned compare, 1 000 iters/round | 941.5 µs | 262.5 µs |
-| AND class, bench harness | 398.2 µs | 245.8 µs |
-| AND p99, bench harness | 599–1 672 µs | 319 µs |
-| pooled throughput vs v0.24.0 (auto-bench, 5 runs) | — | **+3.99 %** |
+| Measurement                                       | v0.24 (merge) | v0.25 (driver) |
+| ------------------------------------------------- | ------------: | -------------: |
+| AND class, aligned compare, 1 000 iters/round     | 941.5 µs      | 262.5 µs       |
+| AND class, bench harness                          | 398.2 µs      | 245.8 µs       |
+| AND p99, bench harness                            | 599–1 672 µs  | 319 µs         |
+| pooled throughput vs v0.24.0 (auto-bench, 5 runs) | —             | **+3.99 %**    |
 
 Receipts: `docs/reports/benchmark-receipt-r25.json` (oracle gate green),
 `docs/reports/auto-bench-report-r25.md`, `bench/compare/comparison-receipt.json`.
@@ -354,10 +351,10 @@ harness, which retains the 69 MB corpus for its brute scan — memory the tantiv
 arm never pays. Both arms can now be measured streaming the corpus
 (`make build-mem`, `PIDX_BUILD_ONLY=1`):
 
-| Arm (streaming, same corpus, median of 3) | Peak RSS | Build wall | Index bytes |
-| --- | ---: | ---: | ---: |
-| pidx v0.26 | **55.8 MiB** | 5.4–5.8 s | 31.0 MB |
-| tantivy 0.22.1 (1 thread) | 80.8 MiB | 9.0–10.4 s | 22.1 MB |
+| Arm (streaming, same corpus, median of 3) | Peak RSS     | Build wall | Index bytes |
+| ----------------------------------------- | -----------: | ---------: | ----------: |
+| pidx v0.26                                | **55.8 MiB** | 5.4–5.8 s  | 31.0 MB     |
+| tantivy 0.22.1 (1 thread)                 | 80.8 MiB     | 9.0–10.4 s | 22.1 MB     |
 
 Index bytes are byte-identical to v0.25 (31,044,524), the result digest is
 unchanged (`9fd7…`), and the oracle gate stays green

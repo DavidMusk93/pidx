@@ -101,6 +101,17 @@ build/pidx-for-headroom: bench/compare/for_headroom.c build/libpidx.a
 
 for-headroom: build/pidx-for-headroom
 
+# Markdown layout gate (flowkit md-lint): tables and declared ASCII graphs in
+# hand-written docs. Generated receipts and auto-bench reports are excluded --
+# they are rendered by their tools and would be overwritten.
+MD_LINT ?= md-lint
+DOCTOOL_DOCS = README.md docs/benchmark.md docs/comparison-tantivy.md \
+	docs/cost-model.md docs/format.md docs/graph.md \
+	docs/plans/roadmap-industry.md docs/reports/perf-profile.md
+lint-docs:
+	$(MD_LINT) check $(DOCTOOL_DOCS)
+	$(MD_LINT) format $(DOCTOOL_DOCS) --check
+
 bench: build/pidx-bench
 	@mkdir -p docs/reports
 	./build/pidx-bench docs/reports/benchmark-receipt.json
