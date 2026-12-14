@@ -267,8 +267,9 @@ typedef struct {
 typedef struct {
     uint32_t docs[PX_POST_BLOCK];
     uint32_t tfs[PX_POST_BLOCK];
-    uint32_t noccs[PX_POST_BLOCK];
-    uint32_t occ_off[PX_POST_BLOCK];
+    /* noccs[i] = occ_off[i + 1] - occ_off[i] (and occ_n - occ_off[n-1] for
+     * the last posting), so the accumulator stores no count array. */
+    uint32_t occ_off[PX_POST_BLOCK + 1];
     /* Occurrence pairs grow on demand: most postings hold one occurrence,
      * so reserving PX_POST_BLOCK * PX_OCC_STORE_CAP for every live term
      * would cost 8 KiB per term -- which dominates on a real corpus with
@@ -392,7 +393,8 @@ static int bt_flush_block(bterm_t *t) {
         if (k->tfs[i] > block_max_tf)
             block_max_tf = k->tfs[i];
         uint32_t prev_seq = 0;
-        for (uint32_t li = 0; li < k->noccs[i]; li++) {
+        uint32_t n_here = k->occ_off[i + 1] - k->occ_off[i];
+        for (uint32_t li = 0; li < n_here; li++) {
             uint32_t at = k->occ_off[i] + li;
             uint32_t seq = k->seqs[at];
             seqd[n_occ] = seq - prev_seq;
@@ -453,15 +455,16 @@ static int bt_blk_add(bterm_t *t, uint32_t docid, uint32_t tf,
     }
     k->docs[k->n] = docid;
     k->tfs[k->n] = tf;
-    k->noccs[k->n] = n_lines;
     k->occ_off[k->n] = k->occ_n;
     k->n++;
+    k->occ_off[k->n] = k->occ_n;
     if (n_lines) {
         if (k->occ_n + n_lines > PX_POST_BLOCK * PX_OCC_STORE_CAP)
             return PIDX_ERR_TOO_LARGE;
         memcpy(k->seqs + k->occ_n, seqs, (size_t)n_lines * sizeof(uint32_t));
         memcpy(k->lines + k->occ_n, lines, (size_t)n_lines * sizeof(uint32_t));
         k->occ_n += n_lines;
+        k->occ_off[k->n] = k->occ_n;
     }
     return PIDX_OK;
 }

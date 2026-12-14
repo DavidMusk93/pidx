@@ -117,3 +117,32 @@ per-term bookkeeping (one open block plus a small posting list per term) is
 what dominates build memory there — 111 MiB peak for a 10.6 MiB corpus, versus
 39 MiB for the 69 MiB synthetic one. That per-term overhead is the next
 measured item, not a guess.
+
+## 7. A4b: where build memory really goes on a dictionary-heavy corpus
+
+`make build-mem` on the 140k-term corpus peaks at 110.5 MiB while the builder's
+live structures sum to about 30 MiB:
+
+| Structure | Live bytes | Note |
+| --- | ---: | --- |
+| term hash table (262 144 slots) | 13.9 MiB | `sizeof(bterm_t)` per slot, cleared slots included |
+| per-term posting slots (`small`) | 10.4 MiB | payload only; every term owns a heap block |
+| block accumulators (3 232 terms with df > 16) | 4.7 MiB | one open block per such term |
+| encoded POST/POSI buffers | 1.3 MiB | capacity, not content |
+| **measured peak** | **110.5 MiB** | |
+
+The gap between live bytes and peak is allocator overhead plus fragmentation:
+~140k term strings and ~140k small posting arrays are allocated, reallocated
+(two to four to eight slots) and freed one by one. Two attempts at this item
+were measured and only one survived:
+
+| Attempt | Real corpus peak | Verdict |
+| --- | ---: | --- |
+| v0.29 baseline | 111.2 MiB | reference |
+| raw varint stream per term (no posting array) | 129.8 MiB | **rejected**: one heap block per term plus growth churn cost more than the structures it replaced |
+| accumulator drops the per-posting count array | 110.5 MiB | kept (smaller live bytes, simpler) |
+
+The fix this model points at is a pooled term store, not another local tweak:
+one arena for term strings, one size-class pool for posting slots, and a table
+of offsets instead of per-term heap pointers. That is the next item, and it is
+sized by these numbers rather than by intuition.
