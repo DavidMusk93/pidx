@@ -14,7 +14,7 @@
 #include <stdatomic.h>
 
 #define PX_MAGIC "PIDX"
-#define PX_VERSION 7u /* v7: 16-byte block header, count derived from df */
+#define PX_VERSION 8u /* v8: compact FOR stream headers (varint min, u8 width, varint exceptions) */
 #define PX_TERM_BLOCK 32u
 /* Restart interval for the front-coded term dictionary: every R-th
  * entry stores a full key and the block carries a u16 offset table, so
@@ -130,7 +130,7 @@ static int pack_for(const uint32_t *vals, uint32_t n, px_buf_t *out) {
         uint64_t best_cost = UINT64_MAX;
         for (uint32_t w = 0; w <= max_w; w++) {
             uint32_t exc_w = suffix[w + 1];
-            uint64_t cost = 5 + ((uint64_t)n * w + 7) / 8 + 4 +
+            uint64_t cost = 4 + ((uint64_t)n * w + 7) / 8 +
                             (uint64_t)exc_w * 3;
             if (cost < best_cost) {
                 best_cost = cost;
@@ -142,7 +142,7 @@ static int pack_for(const uint32_t *vals, uint32_t n, px_buf_t *out) {
     /* Reserve worst-case bytes once (packed + header + exceptions
      * at <=10B each), then write through a raw cursor. */
     {
-        uint64_t worst = 5 + ((uint64_t)n * width + 7) / 8 + 4 +
+        uint64_t worst = 16 + ((uint64_t)n * width + 7) / 8 +
                          (uint64_t)n * 10 + 8;
         if (worst > (uint64_t)(SIZE_MAX / 2))
             return -1;
@@ -151,9 +151,10 @@ static int pack_for(const uint32_t *vals, uint32_t n, px_buf_t *out) {
     }
     uint8_t *wp = out->data + out->len;
     uint8_t *const wp_start = wp;
-    px_put_u32le(wp, mn);
-    wp[4] = width;
-    wp += 5;
+    /* v8 header: varint min, u8 width -- 2-3 bytes instead of 5, counted
+     * three times per block (gaps, tfs, occurrences). */
+    wp += px_varint_put(wp, mn);
+    *wp++ = width;
     uint64_t acc = 0;
     int accbits = 0;
     uint64_t mask = width >= 64 ? UINT64_MAX : ((width == 0) ? 0 : ((1ULL << width) - 1ULL));
@@ -172,8 +173,7 @@ static int pack_for(const uint32_t *vals, uint32_t n, px_buf_t *out) {
     }
     if (accbits > 0)
         *wp++ = (uint8_t)(acc & 0xFFu);
-    px_put_u32le(wp, n_exc);
-    wp += 4;
+    wp += px_varint_put(wp, n_exc);
     if (n_exc) {
         uint64_t limit = width >= 32 ? UINT64_MAX : (1ULL << width);
         uint32_t prev_idx = 0;
@@ -202,11 +202,13 @@ static uint32_t for_packed_len(uint32_t n, uint8_t width) {
  * (header + packed + exceptions) or 0 on error/bounds violation. */
 static size_t unpack_for(const uint8_t *p, const uint8_t *end, uint32_t n,
                          uint32_t *out) {
-    if (p + 5 > end)
+    uint64_t mn64 = 0;
+    size_t mn_used = px_varint_get(p, end, &mn64);
+    if (!mn_used || p + mn_used + 1 > end)
         return 0;
-    uint32_t mn = px_get_u32le(p);
-    uint8_t width = p[4];
-    const uint8_t *q = p + 5;
+    uint32_t mn = (uint32_t)mn64;
+    uint8_t width = p[mn_used];
+    const uint8_t *q = p + mn_used + 1;
     if (width > 32 || (uint64_t)(end - q) < for_packed_len(n, width))
         return 0;
     if (width == 0) {
@@ -228,10 +230,12 @@ static size_t unpack_for(const uint8_t *p, const uint8_t *end, uint32_t n,
         }
         q = cur;
     }
-    if (q + 4 > end)
+    uint64_t n_exc64 = 0;
+    size_t exc_used = px_varint_get(q, end, &n_exc64);
+    if (!exc_used)
         return 0;
-    uint32_t n_exc = px_get_u32le(q);
-    q += 4;
+    q += exc_used;
+    uint32_t n_exc = (uint32_t)n_exc64;
     uint32_t idx = 0;
     int have_prev = 0;
     for (uint32_t e = 0; e < n_exc; e++) {

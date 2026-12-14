@@ -66,15 +66,15 @@ Host `benchmark-host`, gcc 12.2.0 `-O3`, tantivy 0.22.1 (1 writer thread),
 
 | Query class | pidx | tantivy | ratio |
 | --- | ---: | ---: | ---: |
-| single token, df 6.6 k (`term_99`) | 44.3 µs | 84.1 µs | **1.90× faster** |
-| single token, df 6.6 k (`term100`) | 40.4 µs | 132.8 µs | **3.29× faster** |
-| single token, df 15.6 k (`term_3`) | 51.6 µs | 162.4 µs | **3.14× faster** |
-| single token, df 6.6 k (`term_999`) | 35.4 µs | 77.0 µs | **2.17× faster** |
-| two-token AND (2 200 hits) | 256.2 µs | 266.8 µs | **1.04×** |
+| single token, df 6.6 k (`term_99`) | 37.9 µs | 75.2 µs | **1.98× faster** |
+| single token, df 6.6 k (`term100`) | 40.6 µs | 76.1 µs | **1.87× faster** |
+| single token, df 15.6 k (`term_3`) | 50.8 µs | 156.9 µs | **3.09× faster** |
+| single token, df 6.6 k (`term_999`) | 34.2 µs | 74.6 µs | **2.18× faster** |
+| two-token AND (2 200 hits) | 263.7 µs | 265.4 µs | **1.01×** |
 
 | Index / build | pidx | tantivy | ratio |
 | --- | ---: | ---: | ---: |
-| index size | 24.2 MB | 22.1 MB | **1.09× larger** |
+| index size | 21.8 MB | 22.1 MB | **0.99× (smaller)** |
 | build wall time | 5.4–5.8 s | 9.0–10.4 s | 0.55× |
 | build peak RSS | 55.8 MiB | 80.8 MiB | 0.69× |
 
@@ -85,10 +85,11 @@ and shows the artifact spends 1.54× that. Three derived fields are already gone
 the occurrence count (v0.28.0, `min(tf, 16)` by construction) and the line
 numbers (v0.29.0, derived from a per-doc line-transition table) and the
 per-block posting count plus an unread max-tf field in the block header
-(v0.31.0, header 28 → 16 bytes), taking the index from 31.0 to 24.2 MB. What remains is the docid directory: the cost model spends 4.5 bits per posting
-on doc ids where the data carries 2.6, and exception coding was measured as
-*worse* (`make for-headroom`), so the next candidate is an Elias-Fano style
-directory rather than a tweak to the block format.
+(v0.31.0, header 28 → 16 bytes), taking the index from 31.0 to 24.2 MB. What remains is the docid directory: the docid streams spend about 4 bits per
+posting where the data carries 2.6, so the next candidate is an Elias-Fano
+style directory rather than another tweak to the block format. (Exception
+coding is already inside the format: `pack_for` picks a width and an exception
+list per 64-value stream.)
 
 Reproduce: `make compare` (aligned latency + recall), `make build-mem`
 (streaming build footprint), `make cost-model` (bytes vs bound).

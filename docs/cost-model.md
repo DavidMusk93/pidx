@@ -181,22 +181,26 @@ stored max tf had no reader at all. Aligned query medians did not regress
 (`term_99` 1.90×, `term100` 3.29×, `term_3` 3.14×, `term_999` 2.17×, AND 1.04×)
 and the auto-bench p999 improved from 0.45 ms to 0.44 ms.
 
-### 8.1 Exception coding is rejected by measurement
+### 8.1 Exception coding, corrected: the encoder already does it
 
-`make for-headroom` costs PForDelta-style coding against the shipped blocks:
-a value at or above `2^b` goes to an exception list, the rest keep `b` bits,
-and the exception set pays one bitmap plus 32 bits per exception. Best `b` is
-chosen per block, so the model is generous to the alternative.
+An earlier version of this section claimed exception coding was 8.5 % worse.
+That was a **model error, not a measurement**: the probe assumed one bitmap
+plus 32-bit escapes, while `pack_for` has always chosen, per 64-value stream,
+a bit width and an exception list with varint deltas. So the alternative being
+priced was strictly worse than what already ships.
 
-| Corpus | Current FOR | Best PForDelta | Result |
-| --- | ---: | ---: | ---: |
-| comparison (8.3 M postings) | 7.37 MiB | 7.99 MiB | **8.5 % worse** |
-| real headers (0.51 M postings) | 0.43 MiB | 0.43 MiB | 0.2 % worse |
+What the probe did expose is the real overhead: every stream paid a 9-byte
+header (`u32 min`, `u8 width`, `u32 exception count`), and a block carries
+three such streams (gaps, tfs, occurrences). At 130 946 blocks that is 3.4 MiB
+of fixed overhead.
 
-The distributions are already tight within a 64-posting block — one width fits
-them — so the exception bitmap plus 32-bit escapes cost more than the precision
-they buy. Same verdict as block-max WAND and the suffix bound: measured, then
-not built. The remaining distance to the entropy bound (2.6 bits/posting on doc
-ids versus the 4.5 bits spent) needs a different structure that also keeps
-random access — an Elias-Fano style docid directory — not a tweak to the
-current block format.
+v0.32.0 replaces it with a varint minimum, a byte width and a varint exception
+count (2–4 bytes), which took the index from 24.20 MB to **21.84 MB**
+(9.7 %): POST 9.37 → 7.87 MiB, POSI 12.98 → 12.23 MiB, ranking digest
+unchanged, aligned query medians unchanged, and the auto-bench p999 improved
+from 0.44 ms to 0.38 ms.
+
+The distance to the entropy bound is now 1.41× (22.15 MiB spent on
+POST+POSI+headers versus 14.81 MiB carried). The next structural candidate is
+still an Elias-Fano style docid directory, because the docid streams spend
+~4 bits per posting where the data carries 2.6.
