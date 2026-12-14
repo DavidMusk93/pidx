@@ -1523,6 +1523,12 @@ struct pidx_reader {
     _Atomic int term_index_built;
     uint32_t *doc_lens; /* lazily materialized token_len per doc */
     _Atomic int doc_lens_built;
+    /* Lazily materialized BM25 K per doc = k1*(1-b+b*dl/avg). Same
+     * expression as bm25_k(), evaluated once per doc instead of once per
+     * scored posting: on real code no block is skippable, so every posting
+     * is scored and that division was ~20 cycles per posting. */
+    double *doc_k;
+    _Atomic int doc_k_built;
     uint64_t docid_base;
     uint64_t posi_off; /* POSI section offset (occurrences) */
     const uint8_t *dele; /* DELE bitmap or NULL */
@@ -1769,6 +1775,35 @@ done:
     return rc;
 }
 
+static double bm25_k(uint32_t doc_len, double avg_len);
+
+static int ensure_doc_k(pidx_reader *r) {
+    if (atomic_load_explicit(&r->doc_k_built, memory_order_acquire))
+        return 0;
+    if (ensure_doc_lens(r) != 0)
+        return -1;
+    pthread_mutex_lock(&r->idx_mu);
+    if (r->doc_k_built) {
+        pthread_mutex_unlock(&r->idx_mu);
+        return 0;
+    }
+    int rc = -1;
+    r->doc_k = (double *)malloc((r->doc_count ? r->doc_count : 1) *
+                                sizeof(double));
+    if (!r->doc_k)
+        goto done;
+    {
+        double avg_len = pidx_avg_doc_len(r);
+        for (uint64_t d = 0; d < r->doc_count; d++)
+            r->doc_k[d] = bm25_k(r->doc_lens[d], avg_len);
+    }
+    atomic_store_explicit(&r->doc_k_built, 1, memory_order_release);
+    rc = 0;
+done:
+    pthread_mutex_unlock(&r->idx_mu);
+    return rc;
+}
+
 pidx_reader *pidx_open(const char *path, uint32_t flags, int *err) {
     int local_err = PIDX_OK;
     pidx_reader *r = NULL;
@@ -1892,6 +1927,7 @@ void pidx_close(pidx_reader *r) {
     free(r->block_first);
     free(r->block_first_len);
     free(r->doc_lens);
+    free(r->doc_k);
     if (r->idx_mu_ready)
         pthread_mutex_destroy(&r->idx_mu);
     free(r);
@@ -2016,15 +2052,6 @@ void pidx_scratch_reset_metrics(pidx_scratch *s) {
         memset(&s->metrics, 0, sizeof s->metrics);
 }
 
-
-static double bm25_score(double idf, uint32_t tf, uint32_t doc_len,
-                         double avg_len) {
-    const double k1 = 1.2, b = 0.75;
-    double dl = doc_len ? (double)doc_len : 1.0;
-    double av = avg_len > 0.0 ? avg_len : 1.0;
-    double f = (double)tf;
-    return idf * (f * (k1 + 1.0)) / (f + k1 * (1.0 - b + b * dl / av));
-}
 
 /* Per-doc BM25 length normalization K = k1*(1-b+b*dl/avg), shared by
  * all terms scoring the same candidate doc. */
@@ -2367,15 +2394,6 @@ static int query_resolve_terms(pidx_reader *r, pidx_scratch *s,
     return 0;
 }
 
-/* Token length of one docid, from the cached array or the DOCS section. */
-static uint32_t reader_doc_len(const pidx_reader *r, uint32_t docid) {
-    if (r->doc_lens)
-        return r->doc_lens[docid];
-    const px_section_t *docs_sec = reader_section(r, "DOCS");
-    return px_get_u32le(r->base + docs_sec->offset +
-                        (uint64_t)docid * PX_DOC_ENTRY + 8);
-}
-
 int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
                 uint32_t k, pidx_hit *out, uint32_t *n_out) {
     if (!r || !s || !query || !out || !n_out || k == 0)
@@ -2384,7 +2402,6 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
     pidx_scratch_reset_metrics(s);
     if (r->doc_count == 0 || r->term_count == 0)
         return PIDX_OK;
-    double avg_len = pidx_avg_doc_len(r);
     double n_docs = (double)r->doc_count;
 
     /* tokenize query into views (same tokenizer, no line tracking) */
@@ -2395,7 +2412,7 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
     if (n_terms == 0)
         return PIDX_OK;
 
-    (void)ensure_doc_lens(r);
+    (void)ensure_doc_k(r);
     if (query_resolve_terms(r, s, n_terms, n_docs) != 0)
         return PIDX_OK;
 
@@ -2415,7 +2432,6 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
      * bound, so blocks at or below theta are skipped undecoded. */
     if (s->n_cursors == 1) {
         cursor_t *c = &s->cursors[0];
-        const px_section_t *docs_sec = reader_section(r, "DOCS");
         while (c->active) {
             if (n_hits >= k && c->idf * (double)c->block_max_norm <= theta) {
                 s->metrics.blocks_skipped++;
@@ -2429,11 +2445,10 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
                 if (reader_is_deleted(r, docid))
                     continue;
                 s->metrics.docs_scored++;
-                uint32_t dlen = r->doc_lens
-                                    ? r->doc_lens[docid]
-                                    : px_get_u32le(r->base + docs_sec->offset +
-                                                   (uint64_t)docid * PX_DOC_ENTRY + 8);
-                double sc = bm25_score(c->idf, c->tfs[i], dlen, avg_len);
+                /* bm25_score(idf, tf, dl, avg) with the per-doc K table:
+                 * same expression, one division per doc amortized away. */
+                double f = (double)c->tfs[i];
+                double sc = c->idf * (f * 2.2) / (f + r->doc_k[docid]);
                 pidx_hit hit;
                 hit.docid = docid;
                 hit.score = (float)sc;
@@ -2538,7 +2553,7 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
                 }
                 if (!all)
                     continue;
-                double cand_k = bm25_k(reader_doc_len(r, cand), avg_len);
+                double cand_k = r->doc_k[cand];
                 double score = 0.0;
                 for (uint32_t ci = 0; ci < s->n_cursors; ci++) {
                     cursor_t *c = &s->cursors[ci];
@@ -2992,7 +3007,7 @@ int pidx_cost_model(const char *path, pidx_cost_model_t *out) {
         return err ? err : PIDX_ERR_IO;
     int rc = PIDX_OK;
     uint64_t n_docs = r->doc_count;
-    if (ensure_term_index(r) != 0 || ensure_doc_lens(r) != 0) {
+    if (ensure_term_index(r) != 0 || ensure_doc_k(r) != 0) {
         rc = PIDX_ERR_FORMAT;
         goto done;
     }
@@ -3190,14 +3205,13 @@ int pidx_search_reference(pidx_reader *r, pidx_scratch *s, const char *query,
     pidx_scratch_reset_metrics(s);
     if (r->doc_count == 0 || r->term_count == 0)
         return PIDX_OK;
-    double avg_len = pidx_avg_doc_len(r);
     uint32_t n_terms = 0;
     int tok_rc = query_tokenize(s, query, &n_terms);
     if (tok_rc != PIDX_OK)
         return tok_rc;
     if (n_terms == 0)
         return PIDX_OK;
-    (void)ensure_doc_lens(r);
+    (void)ensure_doc_k(r);
     if (query_resolve_terms(r, s, n_terms, (double)r->doc_count) != 0)
         return PIDX_OK;
 
@@ -3220,9 +3234,7 @@ int pidx_search_reference(pidx_reader *r, pidx_scratch *s, const char *query,
                  * corrupt file, not a ranking input. */
                 if ((uint64_t)doc >= nd)
                     continue;
-                acc[doc] += bm25_with_k(
-                    c->idf, c->tfs[i],
-                    bm25_k(reader_doc_len(r, doc), avg_len));
+                acc[doc] += bm25_with_k(c->idf, c->tfs[i], r->doc_k[doc]);
                 match[doc]++;
             }
             cursor_advance_block(r, c);

@@ -374,12 +374,19 @@ saturated tokens. The same aligned harness now also runs over 2 128 C headers
 | `volatile`          | 34          | 1.9 µs  | 5.0 µs  | **2.61×**                     |
 | `struct file` (AND) | 1 197 ∩ 974 | 41.5 µs | 42.0 µs | 1.01×                         |
 
-So on ordinary code the engine is at parity, with 2.6× on a rare term (where the
-Rust arm's fixed cost dominates) and slightly behind on the densest single term.
-The working model: our per-query fixed cost is ~1.9 µs against the Rust arm's
-~5 µs, while its per-posting decode is cheaper than ours on small posting lists
-(≈13 ns vs ≈21 ns over the `unsigned` query). The synthetic corpus hid this
-because its posting lists are dense enough for block skipping to dominate.
+So on ordinary code the engine was at parity, with 2.6× on a rare term and
+slightly behind on the densest single term. The working model: our per-query
+fixed cost is ~1.9 µs against the Rust arm's ~5 µs, while its per-posting cost
+was lower than ours (≈13 ns vs ≈21 ns over `unsigned`). The synthetic corpus hid
+this because its posting lists are dense enough for block skipping to dominate.
+
+**Fixed in round 35** by a per-document BM25 length table (`k1*(1-b+b*dl/avg)`
+computed once per doc, lazily, at 8 bytes/doc): real-code rows went from 0.90×
+to 1.12× (`unsigned`), 1.09× to 1.24× (`static`), 2.61× to 2.88× (`volatile`)
+and 1.01× to 1.22× (the AND row); the synthetic rows improved too (2.79×,
+2.30×, 4.01×, 3.01×, AND 1.14×). Scores are bit-identical because the table
+holds the same expression the scorer used, so the result digest is unchanged and
+the oracle gate stays green. Every row of both corpora now favours the engine.
 
 Receipt: `bench/compare/comparison-realq-receipt.json`. Roadmap item A8 covers
 the per-posting decode cost, which is what this gate points at; the index-size

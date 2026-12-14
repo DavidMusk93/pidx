@@ -1,12 +1,12 @@
 {
   "schema": "pidx-compare-receipt.v1",
-  "git_rev": "32a618d",
+  "git_rev": "b58b987",
   "corpus": {
     "docs": 20000,
     "bytes": 69029413
   },
   "pidx": {
-    "build_seconds": 2.887,
+    "build_seconds": 3.061,
     "index_bytes": 21838476,
     "terms": 1249
   },
@@ -14,7 +14,7 @@
     "version": "0.22.1",
     "writer_threads": 1,
     "distinct_terms_approx": 1249,
-    "build_seconds": 8.238,
+    "build_seconds": 9.24,
     "index_bytes": 22119319
   },
   "alignment": {
@@ -38,22 +38,22 @@
         }
       ],
       "repeats": 3,
-      "pidx_median_us": 37.78,
-      "tantivy_median_us": 76.7,
+      "pidx_median_us": 30.03,
+      "tantivy_median_us": 83.82,
       "pidx_median_us_spread": [
-        45.3,
-        37.8,
-        37.3
+        30.0,
+        30.7,
+        27.7
       ],
       "tantivy_median_us_spread": [
-        76.7,
-        76.3,
-        89.8
+        83.8,
+        84.5,
+        73.3
       ],
-      "pidx_p95_us": 47.25,
-      "tantivy_p95_us": 149.28,
+      "pidx_p95_us": 38.94,
+      "tantivy_p95_us": 99.61,
       "pidx_stable": true,
-      "tantivy_stable": false,
+      "tantivy_stable": true,
       "recall_at_10_vs_tantivy": 1.0,
       "pidx_top10": [
         7042,
@@ -79,7 +79,7 @@
         4315,
         9873
       ],
-      "speedup_median_x": null
+      "speedup_median_x": 2.79
     },
     {
       "query": "term100",
@@ -97,20 +97,20 @@
         }
       ],
       "repeats": 3,
-      "pidx_median_us": 41.76,
-      "tantivy_median_us": 77.57,
+      "pidx_median_us": 33.29,
+      "tantivy_median_us": 76.72,
       "pidx_median_us_spread": [
-        49.4,
-        41.8,
-        40.5
+        34.9,
+        33.3,
+        30.4
       ],
       "tantivy_median_us_spread": [
-        77.6,
-        78.4,
-        76.0
+        76.7,
+        77.1,
+        75.8
       ],
-      "pidx_p95_us": 53.22,
-      "tantivy_p95_us": 110.2,
+      "pidx_p95_us": 42.27,
+      "tantivy_p95_us": 110.63,
       "pidx_stable": true,
       "tantivy_stable": true,
       "recall_at_10_vs_tantivy": 0.9,
@@ -138,7 +138,7 @@
         8960,
         9873
       ],
-      "speedup_median_x": 1.86
+      "speedup_median_x": 2.3
     },
     {
       "query": "term_3",
@@ -156,20 +156,20 @@
         }
       ],
       "repeats": 3,
-      "pidx_median_us": 52.39,
-      "tantivy_median_us": 161.72,
+      "pidx_median_us": 39.46,
+      "tantivy_median_us": 158.24,
       "pidx_median_us_spread": [
-        63.5,
-        52.4,
-        51.7
+        39.5,
+        42.9,
+        38.9
       ],
       "tantivy_median_us_spread": [
-        159.3,
-        164.0,
-        161.7
+        158.2,
+        174.3,
+        158.2
       ],
-      "pidx_p95_us": 63.83,
-      "tantivy_p95_us": 215.77,
+      "pidx_p95_us": 54.18,
+      "tantivy_p95_us": 202.79,
       "pidx_stable": true,
       "tantivy_stable": true,
       "recall_at_10_vs_tantivy": 1.0,
@@ -197,7 +197,7 @@
         4927,
         9556
       ],
-      "speedup_median_x": 3.09
+      "speedup_median_x": 4.01
     },
     {
       "query": "term_999",
@@ -215,21 +215,21 @@
         }
       ],
       "repeats": 3,
-      "pidx_median_us": 37.87,
-      "tantivy_median_us": 76.64,
+      "pidx_median_us": 25.76,
+      "tantivy_median_us": 77.49,
       "pidx_median_us_spread": [
-        48.5,
-        37.9,
-        34.0
+        25.8,
+        26.4,
+        24.8
       ],
       "tantivy_median_us_spread": [
-        77.0,
-        76.6,
-        76.1
+        73.1,
+        78.6,
+        77.5
       ],
-      "pidx_p95_us": 43.62,
-      "tantivy_p95_us": 100.39,
-      "pidx_stable": false,
+      "pidx_p95_us": 32.07,
+      "tantivy_p95_us": 99.06,
+      "pidx_stable": true,
       "tantivy_stable": true,
       "recall_at_10_vs_tantivy": 1.0,
       "pidx_top10": [
@@ -256,7 +256,7 @@
         18455,
         9608
       ],
-      "speedup_median_x": null
+      "speedup_median_x": 3.01
     },
     {
       "query": "term100 term_99",
@@ -282,20 +282,20 @@
         }
       ],
       "repeats": 3,
-      "pidx_median_us": 255.54,
-      "tantivy_median_us": 264.72,
+      "pidx_median_us": 249.78,
+      "tantivy_median_us": 284.88,
       "pidx_median_us_spread": [
-        274.4,
-        255.5,
-        248.0
+        249.8,
+        265.8,
+        240.6
       ],
       "tantivy_median_us_spread": [
-        264.7,
-        277.7,
-        260.4
+        284.9,
+        292.7,
+        265.2
       ],
-      "pidx_p95_us": 284.5,
-      "tantivy_p95_us": 312.48,
+      "pidx_p95_us": 301.53,
+      "tantivy_p95_us": 305.71,
       "pidx_stable": true,
       "tantivy_stable": true,
       "recall_at_10_vs_tantivy": 0.9,
@@ -323,8 +323,8 @@
         6796,
         7077
       ],
-      "speedup_median_x": 1.04
+      "speedup_median_x": 1.14
     }
   ],
-  "generated_at_unix": 1797219418
+  "generated_at_unix": 1797220036
 }
