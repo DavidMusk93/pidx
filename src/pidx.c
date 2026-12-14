@@ -2256,8 +2256,11 @@ static int inline_scan(const pidx_reader *r, const term_meta_t *meta,
                 return -1;
             p += used;
             seq += a;
-            if (occ_doc == doc && n_out && seqs_out && *n_out < cap) {
-                seqs_out[*n_out] = (uint32_t)seq;
+            if (occ_doc == doc && n_out && *n_out < cap) {
+                /* seqs and lines are independently optional: asking for lines
+                 * only (pidx_doc_term_lines) must not be silently empty. */
+                if (seqs_out)
+                    seqs_out[*n_out] = (uint32_t)seq;
                 if (lines_out)
                     lines_out[*n_out] =
                         reader_line_for_seq(r, doc, (uint32_t)seq);

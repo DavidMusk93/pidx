@@ -1166,6 +1166,65 @@ static void test_reader_robustness(void) {
     remove(variant);
 }
 
+/* ------------------------------------------------ lines-only lookups */
+
+/* pidx_doc_term_lines is pidx_doc_term_occs with seqs == NULL. A regression
+ * once made that silently empty whenever the caller asked only for lines,
+ * which broke every "which line matched" path in a consumer. */
+static void test_lines_only_lookup(void) {
+    const char *path = "/tmp/pidx-dst-lines.pidx";
+    pidx_builder *b = pidx_builder_new(0);
+    CHECK(b != NULL, "lines builder_new");
+    {
+        static const char inline_text[] = "alpha beta\ngamma alpha\ndelta\n";
+        CHECK(pidx_builder_add_doc(b, "a.txt", 5, NULL, 0, inline_text,
+                                   sizeof inline_text - 1, NULL) == PIDX_OK,
+              "lines add inline doc");
+    }
+    /* enough documents to push "hot" past the inline threshold (block mode) */
+    for (int d = 0; d < 80; d++) {
+        char name[32], text[96];
+        snprintf(name, sizeof name, "g%02d.txt", d);
+        snprintf(text, sizeof text, "hot filler\nplain hot line\n");
+        CHECK(pidx_builder_add_doc(b, name, (uint32_t)strlen(name), NULL, 0,
+                                   text, strlen(text), NULL) == PIDX_OK,
+              "lines add block doc");
+    }
+    CHECK(pidx_builder_finish(b, path) == PIDX_OK, "lines finish");
+
+    int err = 0;
+    pidx_reader *r = pidx_open(path, 0, &err);
+    CHECK(r != NULL, "lines open");
+    if (!r)
+        return;
+    pidx_scratch *s = pidx_scratch_new();
+    CHECK(s != NULL, "lines scratch");
+    if (s) {
+        uint32_t lines[16], seqs[16], n_lines = 0, n_occs = 0;
+        /* inline term: lines-only must agree with the full lookup */
+        int rc = pidx_doc_term_lines(r, s, "alpha", 0, lines, 16, &n_lines);
+        CHECK(rc == PIDX_OK && n_lines == 2, "lines only: inline count");
+        CHECK(n_lines == 2 && lines[0] == 1 && lines[1] == 2,
+              "lines only: inline values");
+        CHECK(pidx_doc_term_occs(r, s, "alpha", 0, seqs, NULL, 16, &n_occs) ==
+                  PIDX_OK,
+              "lines only: seqs-only rc");
+        CHECK(n_occs == n_lines, "lines only: seqs and lines agree");
+        /* block-mode term: same property across the block decoder */
+        rc = pidx_doc_term_lines(r, s, "hot", 3, lines, 16, &n_lines);
+        CHECK(rc == PIDX_OK && n_lines == 2, "lines only: block count");
+        CHECK(n_lines == 2 && lines[0] == 1 && lines[1] == 2,
+              "lines only: block values");
+        uint32_t total = 0;
+        CHECK(pidx_doc_term_lines(r, s, "hot", 3, NULL, 0, &total) == PIDX_OK,
+              "lines only: null buffer tolerated");
+        CHECK(total == 2, "lines only: total reported even with no buffer");
+    }
+    pidx_scratch_free(s);
+    pidx_close(r);
+    remove(path);
+}
+
 /* ------------------------------------------------------ builder inputs */
 
 /* Text that arrives from real repositories is not tidy: empty files, NUL
@@ -1363,6 +1422,7 @@ int main(int argc, char **argv) {
     test_graph(seed + 2000);
     test_modes_and_deletes();
     test_corruption();
+    test_lines_only_lookup();
     test_builder_inputs();
     test_reader_robustness();
     test_concurrent_readers();
