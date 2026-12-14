@@ -3137,6 +3137,98 @@ int pidx_for_widths(const char *path, uint32_t *gap_hist, uint32_t *tf_hist) {
     return rc;
 }
 
+/* Diagnostic: what an Elias-Fano style docid directory would cost against the
+ * gap streams the format uses today.
+ *
+ * EF encodes a term's sorted docids with fixed low bits plus a unary high
+ * part: df*l bits of low bits and (df + sum(docid >> l)) bits of unary, where
+ * l = floor(log2(N/df)). Random access needs a pointer per posting block, so
+ * each block adds 32 bits for its unary offset (the low bits are at a fixed
+ * stride). The gap cost is what the blocks actually spend, so this compares
+ * shipped bytes with a modelled alternative rather than an assumption. */
+int pidx_ef_headroom(const char *path, uint64_t *cur_gap_bits,
+                     uint64_t *ef_bits, uint64_t *ef_pointer_bits,
+                     uint64_t *terms, uint64_t *block_count) {
+    if (!path || !cur_gap_bits || !ef_bits || !ef_pointer_bits || !terms ||
+        !block_count)
+        return PIDX_ERR_ARG;
+    int err = 0;
+    pidx_reader *r = pidx_open(path, 0, &err);
+    if (!r)
+        return err ? err : PIDX_ERR_IO;
+    if (ensure_term_index(r) != 0) {
+        pidx_close(r);
+        return PIDX_ERR_FORMAT;
+    }
+    *cur_gap_bits = *ef_bits = *ef_pointer_bits = 0;
+    *terms = *block_count = 0;
+    uint64_t n_docs = r->doc_count;
+    uint32_t *gaps = (uint32_t *)malloc(sizeof(uint32_t) * PX_POST_BLOCK);
+    char term_buf[PX_TERM_MAX + 1];
+    int rc = PIDX_OK;
+    for (uint32_t bi = 0; bi < r->n_blocks && rc == PIDX_OK; bi++) {
+        uint64_t boff = r->block_offs[bi];
+        uint32_t first_len = px_get_u32le(r->base + boff);
+        uint32_t n_entries = px_get_u32le(r->base + boff + 4 + first_len);
+        for (uint32_t x = 0; x < n_entries; x++) {
+            term_meta_t meta;
+            uint32_t tlen = 0;
+            if (decode_term_block_entry(r, (uint32_t)boff, x, term_buf, &tlen,
+                                        &meta) != 0) {
+                rc = PIDX_ERR_FORMAT;
+                break;
+            }
+            if (meta.inline_postings || meta.df == 0)
+                continue;
+            (*terms)++;
+            /* current gap bytes and the EF model for this term */
+            uint64_t cur_bits = 0;
+            uint64_t max_doc = 0;
+            uint64_t df_seen = 0;
+            uint64_t off = meta.post_off, end = meta.post_off + meta.post_len;
+            uint32_t bidx = 0;
+            while (off + PX_POST_HDR <= end) {
+                const uint8_t *p = r->base + off;
+                uint32_t n = 0, entry_len = 0, occ_u = 0, first = 0, last_u = 0;
+                post_hdr_read(r, off, bidx++, meta.df, &n, &entry_len, &occ_u,
+                              &first, &last_u);
+                const uint8_t *ep = p + PX_POST_HDR;
+                const uint8_t *eend = ep + entry_len;
+                size_t u1 = unpack_for(ep, eend, n ? n - 1 : 0, gaps);
+                if (!u1) {
+                    rc = PIDX_ERR_FORMAT;
+                    break;
+                }
+                cur_bits += (uint64_t)u1 * 8;
+                (*block_count)++;
+                uint32_t doc = first;
+                for (uint32_t i = 0; i < n; i++) {
+                    if (i)
+                        doc += gaps[i - 1];
+                    if ((uint64_t)doc > max_doc)
+                        max_doc = (uint64_t)doc;
+                    df_seen++;
+                }
+                off += PX_POST_HDR + entry_len;
+            }
+            if (rc != PIDX_OK)
+                break;
+            uint64_t l = 0;
+            while ((n_docs >> (l + 1)) >= (uint64_t)meta.df && l < 32)
+                l++;
+            *cur_gap_bits += cur_bits;
+            /* low bits: df*l; unary high stream: h_last + df bits, because the
+             * high parts are delta-coded with a terminal one per value. */
+            *ef_bits += (uint64_t)meta.df * l + (max_doc >> l) + df_seen;
+            *ef_pointer_bits += 32ull * ((meta.df + PX_POST_BLOCK - 1) /
+                                         PX_POST_BLOCK);
+        }
+    }
+    free(gaps);
+    pidx_close(r);
+    return rc;
+}
+
 /* Information-theoretic accounting for one built index. Every number is
  * derived from the shipped artifact, so the cost model cannot drift from
  * the encoder: sections give the bytes actually spent, the term directory

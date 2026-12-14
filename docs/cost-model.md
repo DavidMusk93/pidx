@@ -209,3 +209,27 @@ The distance to the entropy bound is now 1.41× (22.15 MiB spent on
 POST+POSI+headers versus 14.81 MiB carried). The next structural candidate is
 still an Elias-Fano style docid directory, because the docid streams spend
 ~4 bits per posting where the data carries 2.6.
+
+### 8.2 Elias-Fano is rejected by the model, for a specific reason
+
+The gap streams spend about 3.8 bits per posting while the doc-set bound is 2.6,
+which looked like the largest remaining gap. `make ef-headroom` prices the
+alternative against the shipped bytes, including the pointers random access
+needs (32 bits per 64-posting block):
+
+| Corpus                         | Gap streams | EF payload | + block pointers | Net saving |
+| ------------------------------ | ----------: | ---------: | ---------------: | ---------: |
+| comparison (8.3 M postings)    | 3.96 MiB    | 3.47 MiB   | 0.50 MiB         | **-0.2 %** |
+| real headers (0.51 M postings) | 0.21 MiB    | 0.19 MiB   | 0.02 MiB         | **-1.8 %** |
+
+Two things kill it. First, the bound it was compared against (`log2 C(N, df)`) is
+only reachable for a *contiguous* whole-term docid stream; block-level random
+access to a 64-posting window needs a pointer per block, which is about half a
+bit per posting — the same order as the remaining slack. Second, the current
+encoder is already close: per-block FOR with a width-plus-exceptions choice sits
+within 1.6 % of the best per-block width (measured in §8.1).
+
+So the docid streams are done for this structure. Further size work would have
+to change the structure — larger blocks (fewer pointers, coarser skipping) or a
+term-contiguous layout with a separate skip index — and both trade query latency
+for bytes, which the aligned gates would have to price first.

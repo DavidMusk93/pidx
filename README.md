@@ -97,9 +97,11 @@ and shows the artifact spends 1.54× that. Three derived fields are already gone
 the occurrence count (v0.28.0, `min(tf, 16)` by construction) and the line
 numbers (v0.29.0, derived from a per-doc line-transition table) and the
 per-block posting count plus an unread max-tf field in the block header
-(v0.31.0, header 28 → 16 bytes), taking the index from 31.0 to 24.2 MB. What remains is the docid directory: the docid streams spend about 4 bits per
-posting where the data carries 2.6, so the next candidate is an Elias-Fano
-style directory rather than another tweak to the block format. (Exception
+(v0.31.0, header 28 → 16 bytes), taking the index from 31.0 to 24.2 MB. The docid streams were the last size candidate, and the model closed it: an
+Elias-Fano directory reaches 3.47 MiB against the 3.96 MiB the gaps spend, but
+block-level random access needs a pointer per block, and that is 0.50 MiB — a
+net loss. The remaining bytes are the structure's price for 64-posting random
+access, not slack. (Exception
 coding is already inside the format: `pack_for` picks a width and an exception
 list per 64-value stream.)
 
@@ -107,7 +109,8 @@ Reproduce: `make compare` (aligned latency + recall), `make build-mem`
 (streaming build footprint), `make cost-model` (bytes vs the entropy bound,
 currently 1.36× on the postings), `make for-headroom` (is the stream encoding
 still leaving anything on the table — answer: 1.6 %), `make lint-docs` (the
-Markdown layout gate).
+Markdown layout gate), `make ef-headroom` (whether an Elias-Fano docid directory
+would help — answer: no, the block pointers cost as much as the gain).
 
 Where this stands: single-token queries 1.9–3.1× faster than the Rust arm, a
 two-token AND at parity, a 21.8 MB index against its 22.1 MB, a 0.5× build wall

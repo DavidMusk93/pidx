@@ -178,6 +178,13 @@ int pidx_for_headroom(const char *path, uint64_t *blocks,
  * streams, i.e. which decoder specialisations a corpus would actually hit. */
 int pidx_for_widths(const char *path, uint32_t *gap_hist, uint32_t *tf_hist);
 
+/* Diagnostic: modelled cost of an Elias-Fano style docid directory against the
+ * gap streams the format ships today, both in bits, plus the per-block unary
+ * pointers that random access would need. */
+int pidx_ef_headroom(const char *path, uint64_t *cur_gap_bits,
+                     uint64_t *ef_bits, uint64_t *ef_pointer_bits,
+                     uint64_t *terms, uint64_t *block_count);
+
 /* Exhaustive reference scan for the ranked path: same tokenizer, idf and
  * BM25 terms as pidx_search, but every posting is decoded, every doc that
  * matches all terms is scored, and no block skipping / theta early exit /
