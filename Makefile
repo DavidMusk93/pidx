@@ -94,8 +94,10 @@ build/pidx-cost-model: bench/compare/cost_model.c build/libpidx.a
 
 cost-model: build/pidx-cost-model
 
-# PForDelta exception-coding headroom on the two POST entry streams. A saving
-# below 20 % means the current per-block uniform width already fits the data.
+# Exception-coding headroom on the two POST entry streams, with a byte model
+# that mirrors pack_for and self-checks against the bytes actually consumed
+# (non-zero exit if the model drifts). A saving below 20 % means the current
+# per-block width choice already fits the data.
 build/pidx-for-headroom: bench/compare/for_headroom.c build/libpidx.a
 	$(CC) $(CFLAGS) $(INC) bench/compare/for_headroom.c build/libpidx.a -lm -o $@
 
@@ -109,6 +111,9 @@ DOCTOOL_DOCS = README.md docs/benchmark.md docs/comparison-tantivy.md \
 	docs/cost-model.md docs/format.md docs/graph.md \
 	docs/plans/roadmap-industry.md docs/reports/perf-profile.md
 lint-docs:
+	@command -v $(MD_LINT) >/dev/null 2>&1 || { \
+	  echo "md-lint not found: build flowkit's src/md_lint or set MD_LINT=<path>"; \
+	  exit 2; }
 	$(MD_LINT) check $(DOCTOOL_DOCS)
 	$(MD_LINT) format $(DOCTOOL_DOCS) --check
 

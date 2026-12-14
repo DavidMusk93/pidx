@@ -2805,46 +2805,90 @@ int pidx_term_blocks(pidx_reader *r, const char *term, pidx_block_info *out,
     return nb > cap ? PIDX_ERR_NOMEM : PIDX_OK;
 }
 
-/* Diagnostic: how many bits would PForDelta-style exception coding save on
- * the two POST entry streams, versus the current per-block uniform width?
- * Costed per block from the artifact, so the answer is measured against the
- * data that actually ships: a value >= 2^b goes to an exception list, the
- * rest keep b bits, and the exception set costs one bitmap plus 32 bits per
- * exception. */
-static uint64_t pfd_block_bits(const uint32_t *v, uint32_t n, uint32_t *b_out) {
-    uint32_t maxv = 0;
-    for (uint32_t i = 0; i < n; i++)
-        if (v[i] > maxv)
-            maxv = v[i];
-    uint32_t width = 0;
-    while ((maxv >> width) && width < 32)
-        width++;
-    if (width == 0)
-        width = 1;
-    uint64_t best = UINT64_MAX;
-    uint32_t best_b = width;
-    for (uint32_t b = 0; b <= width; b++) {
-        uint64_t lim = b >= 32 ? UINT64_MAX : ((uint64_t)1 << b);
-        uint64_t nexc = 0;
-        for (uint32_t i = 0; i < n; i++)
-            if ((uint64_t)v[i] >= lim)
-                nexc++;
-        uint64_t cost = (uint64_t)n + (uint64_t)n * b + nexc * 32;
-        if (cost < best) {
-            best = cost;
-            best_b = b;
+/* Byte model of one packed stream, mirroring pack_for's own layout:
+ * varint minimum, one width byte, ceil(n*width/8) packed bytes, varint
+ * exception count, then (varint index delta, varint value) per exception.
+ * Any alternative encoding is compared against *this*, not against an
+ * assumed bitmap: an earlier version of this probe assumed 32-bit escapes
+ * and therefore "proved" that exception coding was worse when the encoder
+ * had been doing it all along. The caller cross-checks the model against the
+ * bytes actually consumed and reports a model mismatch, so the same mistake
+ * cannot hide again. */
+static uint64_t pfd_model_bits(const uint32_t *v, uint32_t n, uint32_t width) {
+    uint32_t mn = n ? v[0] : 0;
+    for (uint32_t i = 1; i < n; i++)
+        if (v[i] < mn)
+            mn = v[i];
+    uint64_t bits = 0;
+    uint8_t vb[10];
+    bits += 8u * px_varint_put(vb, mn);
+    bits += 8; /* width byte */
+    bits += (uint64_t)for_packed_len(n, (uint8_t)width) * 8;
+    uint64_t mask = width >= 32 ? UINT32_MAX : ((width == 0) ? 0 : ((1ULL << width) - 1ULL));
+    uint64_t nexc = 0;
+    uint64_t exc_bits = 0;
+    uint32_t prev_idx = 0;
+    int have_prev = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        uint64_t d = (uint64_t)v[i] - mn;
+        if (d > mask) {
+            uint32_t idx_delta = have_prev ? (i - prev_idx - 1) : i;
+            exc_bits += 8u * px_varint_put(vb, idx_delta);
+            exc_bits += 8u * px_varint_put(vb, d);
+            prev_idx = i;
+            have_prev = 1;
+            nexc++;
         }
     }
-    if (b_out)
-        *b_out = best_b;
+    (void)nexc;
+    bits += 8u * px_varint_put(vb, exc_bits ? (uint64_t)nexc : 0);
+    bits += exc_bits;
+    return bits;
+}
+
+/* Best-model cost for a block: pick the width minimising the same layout. */
+static uint64_t pfd_best_bits(const uint32_t *v, uint32_t n, uint32_t *width_out,
+                              int *model_gap_ok, uint64_t actual_bits) {
+    uint32_t mn = n ? v[0] : 0, mx = mn;
+    for (uint32_t i = 1; i < n; i++) {
+        if (v[i] < mn)
+            mn = v[i];
+        if (v[i] > mx)
+            mx = v[i];
+    }
+    uint32_t range = mx - mn;
+    uint32_t max_w = range ? (uint32_t)(32 - __builtin_clz(range)) : 0;
+    uint64_t best = UINT64_MAX;
+    uint32_t best_w = 0;
+    int best_ok = 0;
+    for (uint32_t w = 0; w <= max_w; w++) {
+        uint64_t cost = pfd_model_bits(v, n, w);
+        /* The width the encoder would have chosen is the one that reproduces
+         * the bytes actually consumed. */
+        if (cost == actual_bits) {
+            best_ok = 1;
+            if (cost < best) {
+                best = cost;
+                best_w = w;
+            }
+        } else if (cost < best) {
+            best = cost;
+            best_w = w;
+        }
+    }
+    if (width_out)
+        *width_out = best_w;
+    if (model_gap_ok)
+        *model_gap_ok = best_ok;
     return best;
 }
 
 int pidx_for_headroom(const char *path, uint64_t *blocks, uint64_t *cur_gap_bits,
                       uint64_t *pfd_gap_bits, uint64_t *cur_tf_bits,
-                      uint64_t *pfd_tf_bits) {
+                      uint64_t *pfd_tf_bits, uint64_t *model_hits,
+                      uint64_t *model_misses) {
     if (!path || !blocks || !cur_gap_bits || !pfd_gap_bits || !cur_tf_bits ||
-        !pfd_tf_bits)
+        !pfd_tf_bits || !model_hits || !model_misses)
         return PIDX_ERR_ARG;
     int err = 0;
     pidx_reader *r = pidx_open(path, 0, &err);
@@ -2857,6 +2901,7 @@ int pidx_for_headroom(const char *path, uint64_t *blocks, uint64_t *cur_gap_bits
     *blocks = 0;
     *cur_gap_bits = *pfd_gap_bits = 0;
     *cur_tf_bits = *pfd_tf_bits = 0;
+    *model_hits = *model_misses = 0;
     char term_buf[PX_TERM_MAX + 1];
     uint32_t gaps[PX_POST_BLOCK];
     uint32_t tfs[PX_POST_BLOCK];
@@ -2892,8 +2937,23 @@ int pidx_for_headroom(const char *path, uint64_t *blocks, uint64_t *cur_gap_bits
                 }
                 *cur_gap_bits += (uint64_t)u1 * 8;
                 *cur_tf_bits += (uint64_t)u2 * 8;
-                *pfd_gap_bits += pfd_block_bits(gaps, n ? n - 1 : 0, NULL);
-                *pfd_tf_bits += pfd_block_bits(tfs, n, NULL);
+                {
+                    int model_ok = 0;
+                    (void)pfd_best_bits(gaps, n ? n - 1 : 0, NULL, &model_ok,
+                                        (uint64_t)u1 * 8);
+                    if (model_ok)
+                        (*model_hits)++;
+                    else
+                        (*model_misses)++;
+                    (void)pfd_best_bits(tfs, n, NULL, &model_ok,
+                                        (uint64_t)u2 * 8);
+                    if (model_ok)
+                        (*model_hits)++;
+                    else
+                        (*model_misses)++;
+                }
+                *pfd_gap_bits += pfd_best_bits(gaps, n ? n - 1 : 0, NULL, NULL, 0);
+                *pfd_tf_bits += pfd_best_bits(tfs, n, NULL, NULL, 0);
                 (*blocks)++;
                 off += PX_POST_HDR + entry_len;
             }

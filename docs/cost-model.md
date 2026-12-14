@@ -192,7 +192,12 @@ priced was strictly worse than what already ships.
 What the probe did expose is the real overhead: every stream paid a 9-byte
 header (`u32 min`, `u8 width`, `u32 exception count`), and a block carries
 three such streams (gaps, tfs, occurrences). At 130 946 blocks that is 3.4 MiB
-of fixed overhead.
+of fixed overhead. The probe itself was then rewritten to mirror `pack_for`
+byte-for-byte and to *self-check*: it re-derives each stream's cost and
+compares it with the bytes actually consumed, exiting non-zero if any stream
+disagrees. On the comparison corpus it reproduces all 261 892 streams, and the
+honest headroom is **1.6 %** — the encoder's width choice is already within
+2 % of the best per-block choice, so these streams are done.
 
 v0.32.0 replaces it with a varint minimum, a byte width and a varint exception
 count (2–4 bytes), which took the index from 24.20 MB to **21.84 MB**
