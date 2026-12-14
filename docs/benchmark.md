@@ -401,10 +401,10 @@ per-byte branch), the LEB128 analogue is: one 64-bit word load, find the first
 clear high bit with `ctz`, compact the 7-bit payloads in one pass. Two things
 had to be true for that to be a win, and the measurement said only one was:
 
-| Distribution | Byte loop | Word decoder | Result |
-| --- | ---: | ---: | ---: |
-| posting-stream shape (90 % < 128 B, avg 1.12 B/varint) | 4.7–5.3 ns | **4.3–4.5 ns** | 7 % faster |
-| sparse-term shape (avg 2.90 B/varint) | 9.6–10.2 ns | **8.0–9.2 ns** | 13 % faster |
+| Distribution                                           | Byte loop   | Word decoder   | Result      |
+| ------------------------------------------------------ | ----------: | -------------: | ----------: |
+| posting-stream shape (90 % < 128 B, avg 1.12 B/varint) | 4.7–5.3 ns  | **4.3–4.5 ns** | 7 % faster  |
+| sparse-term shape (avg 2.90 B/varint)                  | 9.6–10.2 ns | **8.0–9.2 ns** | 13 % faster |
 
 The word path alone was *slower* on the first shape (7.5–8.5 ns): with nine out
 of ten values one byte long, the byte loop is a load, a test and a store, while
