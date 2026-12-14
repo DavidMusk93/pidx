@@ -392,3 +392,31 @@ Receipt: `bench/compare/comparison-realq-receipt.json`. Roadmap item A8 covers
 the per-posting decode cost, which is what this gate points at; the index-size
 gap here (7.09 MB vs 5.56 MB) is the term dictionary at 140k terms, already
 priced in `docs/cost-model.md` §6.
+
+## Round 36 (LEB128 decoder: word load, adaptive first byte)
+
+The varint codec was a per-byte loop. Following the shift-DFA shape that
+cmake-foundation uses for UTF-8 (one transposed table indexed by the symbol, no
+per-byte branch), the LEB128 analogue is: one 64-bit word load, find the first
+clear high bit with `ctz`, compact the 7-bit payloads in one pass. Two things
+had to be true for that to be a win, and the measurement said only one was:
+
+| Distribution | Byte loop | Word decoder | Result |
+| --- | ---: | ---: | ---: |
+| posting-stream shape (90 % < 128 B, avg 1.12 B/varint) | 4.7–5.3 ns | **4.3–4.5 ns** | 7 % faster |
+| sparse-term shape (avg 2.90 B/varint) | 9.6–10.2 ns | **8.0–9.2 ns** | 13 % faster |
+
+The word path alone was *slower* on the first shape (7.5–8.5 ns): with nine out
+of ten values one byte long, the byte loop is a load, a test and a store, while
+the wide path pays for the load, the mask, `ctz` and eight shifts. The fix is
+the same lesson as the block header: let the common case skip the machinery —
+the first byte decides, and only multi-byte values take the wide path.
+
+End-to-end this is neutral: `make varint-bench` reports the codec gain, while
+the real-corpus query rows and build wall time stay inside noise (varint decode
+is ~8 % of query self time there, and most values are one byte). Kept as a
+measured non-negative change whose gain grows with value width, which is exactly
+the sparse-term case.
+
+Receipts: `bench/compare/comparison-receipt.json`,
+`bench/compare/comparison-realq-receipt.json` (unchanged digest `9fd7…`).

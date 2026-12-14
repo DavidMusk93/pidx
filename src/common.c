@@ -627,6 +627,32 @@ uint64_t px_get_u64le(const uint8_t *p) {
 
 /* ------------------------------------------------------------- varint */
 
+/* LEB128 decode, taken one 64-bit word at a time.
+ *
+ * A varint's length is announced by the first byte whose high bit is clear, so
+ * the decoder can find it with one mask plus count-trailing-zeros instead of a
+ * per-byte branch. cmake-foundation's shift-DFA is the UTF-8 shape of the same
+ * idea (one transposed table indexed by the symbol, no per-byte branch); the
+ * LEB128 analogue is a single word load and one payload compaction, since
+ * LEB128 states are only "this byte continues" or "this byte ends".
+ *
+ * The compaction below folds eight 7-bit fields with eight shifts; with BMI2
+ * the same thing is `_pext_u64` in one instruction. Values of 1-8 bytes are
+ * branch-free (all of them in a posting stream); longer ones fall back to the
+ * byte loop, so the 10-byte limit and truncation behaviour stay identical.
+ */
+static inline uint64_t varint_compact(uint64_t w) {
+#if defined(__BMI2__)
+    return _pext_u64(w, 0x7f7f7f7f7f7f7f7fULL);
+#else
+    return (w & 0x7fULL) | ((w >> 1) & 0x3f80ULL) |
+           ((w >> 2) & 0x1fc000ULL) | ((w >> 3) & 0xfe00000ULL) |
+           ((w >> 4) & 0x7f0000000ULL) | ((w >> 5) & 0x3f800000000ULL) |
+           ((w >> 6) & 0x1fc0000000000ULL) |
+           ((w >> 7) & 0xfe000000000000ULL);
+#endif
+}
+
 size_t px_varint_put(uint8_t *out, uint64_t v) {
     size_t n = 0;
     do {
@@ -640,19 +666,46 @@ size_t px_varint_put(uint8_t *out, uint64_t v) {
 }
 
 size_t px_varint_get(const uint8_t *p, const uint8_t *end, uint64_t *out) {
-    uint64_t v = 0;
-    unsigned shift = 0;
-    const uint8_t *q = p;
-    while (q < end && shift < 64) {
-        uint8_t byte = *q++;
-        v |= (uint64_t)(byte & 0x7Fu) << shift;
-        if (!(byte & 0x80u)) {
-            *out = v;
-            return (size_t)(q - p);
+    if (p >= end)
+        return 0;
+    /* One-byte values are the overwhelming majority in a posting stream (docid
+     * gaps, tf), and for them the word path below is pure overhead: the byte
+     * loop is a load, a test and a store. So the first byte decides, and only
+     * multi-byte values pay for the wide load. */
+    {
+        uint8_t b0 = *p;
+        if (b0 < 0x80u) {
+            *out = b0;
+            return 1;
         }
-        shift += 7;
     }
-    return 0;
+    if ((size_t)(end - p) >= 8) {
+        uint64_t w;
+        memcpy(&w, p, 8);
+        uint64_t clear = ~w & 0x8080808080808080ULL;
+        if (clear) {
+            uint32_t len = (uint32_t)(__builtin_ctzll(clear) >> 3) + 1u;
+            uint64_t v = varint_compact(w);
+            *out = len < 8 ? (v & ((1ULL << (7u * len)) - 1u))
+                           : (v & 0x00ffffffffffffffULL);
+            return len;
+        }
+    }
+    {
+        uint64_t v = 0;
+        unsigned shift = 0;
+        const uint8_t *q = p;
+        while (q < end && shift < 64) {
+            uint8_t byte = *q++;
+            v |= (uint64_t)(byte & 0x7Fu) << shift;
+            if (!(byte & 0x80u)) {
+                *out = v;
+                return (size_t)(q - p);
+            }
+            shift += 7;
+        }
+        return 0;
+    }
 }
 
 /* ------------------------------------------------------------ writer */

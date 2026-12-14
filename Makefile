@@ -103,6 +103,13 @@ build/pidx-for-headroom: bench/compare/for_headroom.c build/libpidx.a
 
 for-headroom: build/pidx-for-headroom
 
+# LEB128 codec microbenchmark over the value distribution a posting stream
+# produces (tiny gaps/tfs dominate, a few large deltas).
+build/pidx-varint-bench: bench/compare/varint_bench.c build/common.o
+	$(CC) $(CFLAGS) $(INC) bench/compare/varint_bench.c build/common.o -lm -o $@
+
+varint-bench: build/pidx-varint-bench
+
 # Markdown layout gate (flowkit md-lint): tables and declared ASCII graphs in
 # hand-written docs. Generated receipts and auto-bench reports are excluded --
 # they are rendered by their tools and would be overwritten.
