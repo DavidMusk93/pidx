@@ -92,7 +92,17 @@ coding is already inside the format: `pack_for` picks a width and an exception
 list per 64-value stream.)
 
 Reproduce: `make compare` (aligned latency + recall), `make build-mem`
-(streaming build footprint), `make cost-model` (bytes vs bound).
+(streaming build footprint), `make cost-model` (bytes vs the entropy bound,
+currently 1.36× on the postings), `make for-headroom` (is the stream encoding
+still leaving anything on the table — answer: 1.6 %), `make lint-docs` (the
+Markdown layout gate).
+
+Where this stands: single-token queries 1.9–3.1× faster than the Rust arm, a
+two-token AND at parity, a 21.8 MB index against its 22.1 MB, a 0.5× build wall
+time and a 0.7× build footprint (0.5× on the synthetic corpus). The two axes
+still open are the docid directory (Elias-Fano style; the docid streams spend
+~3.8 bits per posting where the data carries 2.6) and query-level parallelism,
+which is a different lever entirely.
 
 Not claimed: no ratio across a declared semantics change, no ratio from an arm
 that fails the stability gate, and no claim that the achieved bits are optimal —
