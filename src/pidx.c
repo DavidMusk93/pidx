@@ -1569,6 +1569,7 @@ struct pidx_reader {
     pthread_mutex_t idx_mu;
     int idx_mu_ready;
     _Atomic int term_index_built;
+    _Atomic int term_index_failed; /* damaged TERM: do not retry per lookup */
     uint32_t *doc_lens; /* lazily materialized token_len per doc */
     _Atomic int doc_lens_built;
     /* Lazily materialized BM25 K per doc = k1*(1-b+b*dl/avg). Same
@@ -1762,12 +1763,17 @@ static int reader_lookup_term(const pidx_reader *r, const char *term,
 static int ensure_term_index(pidx_reader *r) {
     if (atomic_load_explicit(&r->term_index_built, memory_order_acquire))
         return 0;
+    if (atomic_load_explicit(&r->term_index_failed, memory_order_acquire))
+        return -1; /* a damaged TERM section must not be re-parsed per lookup */
     pthread_mutex_lock(&r->idx_mu);
     if (r->term_index_built) {
         pthread_mutex_unlock(&r->idx_mu);
         return 0;
     }
     int rc = -1;
+    uint32_t *offs = NULL;
+    const char **firsts = NULL;
+    uint32_t *lens = NULL;
     const px_section_t *term_sec = reader_section(r, "TERM");
     if (!term_sec)
         goto done;
@@ -1775,47 +1781,64 @@ static int ensure_term_index(pidx_reader *r) {
         (uint32_t)((r->term_count + PX_TERM_BLOCK - 1) / PX_TERM_BLOCK);
     if (cap_blocks == 0)
         cap_blocks = 1;
-    r->block_offs = (uint32_t *)malloc(cap_blocks * sizeof(uint32_t));
-    r->block_first = (const char **)malloc(cap_blocks * sizeof(char *));
-    r->block_first_len =
-        (uint32_t *)malloc(cap_blocks * sizeof(uint32_t));
-    if (!r->block_offs || !r->block_first || !r->block_first_len)
-        goto done;
+    /* Build into locals and publish only on success: on a damaged section the
+     * lookups retry, and publishing early would leak one array set per retry
+     * (found by the ASan gate). */
+    offs = (uint32_t *)malloc(cap_blocks * sizeof(uint32_t));
+    firsts = (const char **)malloc(cap_blocks * sizeof(char *));
+    lens = (uint32_t *)malloc(cap_blocks * sizeof(uint32_t));
+    if (!offs || !firsts || !lens)
+        goto done_alloc;
     {
         uint64_t pos = term_sec->offset;
         uint64_t sec_end = term_sec->offset + term_sec->len;
         uint32_t nb = 0;
         while (pos < sec_end) {
             if (pos + 4 > sec_end)
-                goto done;
+                goto done_alloc;
             uint32_t first_len = px_get_u32le(r->base + pos);
             if (first_len > PX_TERM_MAX ||
                 pos + 4 + first_len + 4 > sec_end)
-                goto done;
-            r->block_offs[nb] = (uint32_t)pos;
-            r->block_first[nb] = (const char *)(r->base + pos + 4);
-            r->block_first_len[nb] = first_len;
+                goto done_alloc;
+            if (nb >= cap_blocks) {
+                goto done_alloc;
+            }
+            offs[nb] = (uint32_t)pos;
+            firsts[nb] = (const char *)(r->base + pos + 4);
+            lens[nb] = first_len;
             nb++;
             pos += 4 + first_len;
             uint32_t n = px_get_u32le(r->base + pos);
             pos += 4;
             pos += (uint64_t)((n + PX_TERM_RESTART - 1) / PX_TERM_RESTART) * 2;
             if (pos > sec_end)
-                goto done;
+                goto done_alloc;
             for (uint32_t x = 0; x < n; x++) {
                 if (pos + 2 > sec_end)
-                    goto done;
+                    goto done_alloc;
                 uint32_t suffix_len = r->base[pos + 1];
                 pos += 2 + suffix_len + 16;
                 if (pos > sec_end)
-                    goto done;
+                    goto done_alloc;
             }
         }
+        r->block_offs = offs;
+        r->block_first = firsts;
+        r->block_first_len = lens;
         r->n_blocks = nb;
+        offs = NULL;
+        firsts = NULL;
+        lens = NULL;
     }
     atomic_store_explicit(&r->term_index_built, 1, memory_order_release);
     rc = 0;
+done_alloc:
+    free(offs);
+    free(firsts);
+    free(lens);
 done:
+    if (rc != 0)
+        atomic_store_explicit(&r->term_index_failed, 1, memory_order_release);
     pthread_mutex_unlock(&r->idx_mu);
     return rc;
 }
@@ -2582,7 +2605,9 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
             }
             s->hits[j] = key;
         }
-        memcpy(out, s->hits, n_hits * sizeof *out);
+        if (n_hits) /* s->hits is NULL when nothing was offered */
+        if (n_hits)
+            memcpy(out, s->hits, n_hits * sizeof *out);
         *n_out = n_hits;
         return PIDX_OK;
     }
@@ -2697,7 +2722,9 @@ int pidx_search(pidx_reader *r, pidx_scratch *s, const char *query,
     }
     /* hit_worse(a,b) means a ranks strictly below b; the insertion above
      * moves elements greater-than key rightwards, yielding best-first. */
-    memcpy(out, s->hits, n_hits * sizeof *out);
+    if (n_hits) /* s->hits is NULL when nothing was offered */
+        if (n_hits)
+            memcpy(out, s->hits, n_hits * sizeof *out);
     *n_out = n_hits;
 
     return PIDX_OK;
@@ -3506,7 +3533,8 @@ int pidx_search_reference(pidx_reader *r, pidx_scratch *s, const char *query,
         }
     }
     topk_sort(s, n_hits);
-    memcpy(out, s->hits, (size_t)n_hits * sizeof *out);
+    if (n_hits)
+        memcpy(out, s->hits, (size_t)n_hits * sizeof *out);
     *n_out = n_hits;
     free(acc);
     free(match);
@@ -3573,7 +3601,9 @@ static int search_exact(pidx_reader *r, pidx_scratch *s, const char *query,
         cursor_advance_block(r, &c);
     }
     topk_sort(s, n_hits);
-    memcpy(out, s->hits, n_hits * sizeof *out);
+    if (n_hits) /* s->hits is NULL when nothing was offered */
+        if (n_hits)
+            memcpy(out, s->hits, n_hits * sizeof *out);
     *n_out = n_hits;
     return PIDX_OK;
 }
@@ -3704,7 +3734,9 @@ static int search_phrase(pidx_reader *r, pidx_scratch *s, const char *query,
     if (rc != PIDX_OK)
         return rc;
     topk_sort(s, n_hits);
-    memcpy(out, s->hits, n_hits * sizeof *out);
+    if (n_hits) /* s->hits is NULL when nothing was offered */
+        if (n_hits)
+            memcpy(out, s->hits, n_hits * sizeof *out);
     *n_out = n_hits;
     return PIDX_OK;
 }

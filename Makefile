@@ -61,6 +61,17 @@ test: build/pidx-dst
 # the same deterministic suite must pass; violations panic instead of
 # silently corrupting. FILCC defaults to `filcc` on PATH (see
 # docs/benchmark.md for the flowkit-provisioned path on this host).
+# Same deterministic suite under AddressSanitizer + UBSan, with leak checking:
+# the gate that catches what a functional test cannot (use-after-free, OOB on a
+# damaged mapping, leaks on error paths).
+test-asan:
+	@mkdir -p build-asan
+	$(CC) -O1 -g -std=c11 -pthread -D_POSIX_C_SOURCE=200809L \
+	  -D_FILE_OFFSET_BITS=64 -fsanitize=address,undefined \
+	  -fno-omit-frame-pointer $(INC) $(SRCS) tests/dst.c -lm -o build-asan/pidx-dst
+	ASAN_OPTIONS=detect_leaks=1 ./build-asan/pidx-dst 1
+	ASAN_OPTIONS=detect_leaks=1 ./build-asan/pidx-dst 42
+
 test-filc:
 	@mkdir -p build-filc
 	$(FILCC) -O1 -std=c11 $(INC) $(SRCS) tests/dst.c -lm -o build-filc/pidx-dst
@@ -166,4 +177,4 @@ release:
 	@echo "release: dist/pidx-v0.38.0-linux-x86_64.tar.gz"
 
 clean:
-	rm -rf build build-filc dist
+	rm -rf build build-filc build-asan dist

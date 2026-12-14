@@ -1166,6 +1166,95 @@ static void test_reader_robustness(void) {
     remove(variant);
 }
 
+/* ------------------------------------------------------ builder inputs */
+
+/* Text that arrives from real repositories is not tidy: empty files, NUL
+ * bytes, enormous identifiers, one-character tokens, non-ASCII bytes. The
+ * builder must index what it can and never fault. */
+static void test_builder_inputs(void) {
+    const char *path = "/tmp/pidx-dst-inputs.pidx";
+    pidx_builder *b = pidx_builder_new(0);
+    CHECK(b != NULL, "inputs builder_new");
+
+#define DOC_LEN(lit) (sizeof(lit) - 1)
+    struct {
+        const char *path;
+        const char *text;
+        size_t len;
+    } docs[] = {
+        {"empty.txt", "", 0},
+        {"nul.txt", "alpha\0beta gamma", DOC_LEN("alpha\0beta gamma")},
+        {"longtok.txt",
+         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tail",
+         DOC_LEN("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tail")},
+        {"short.txt", "a b c x y z", DOC_LEN("a b c x y z")},
+        {"utf8.txt", "caf\xc3\xa9 alpha \xe4\xb8\xad\xe6\x96\x87",
+         DOC_LEN("caf\xc3\xa9 alpha \xe4\xb8\xad\xe6\x96\x87")},
+        {"repeat.txt",
+         "same same same same same same same same same same same same same "
+         "same same same same same same same same",
+         DOC_LEN("same same same same same same same same same same same same "
+                 "same same same same same same same same")},
+    };
+    const uint32_t n_inputs = (uint32_t)(sizeof docs / sizeof docs[0]);
+    for (uint32_t d = 0; d < n_inputs; d++)
+        CHECK(pidx_builder_add_doc(b, docs[d].path,
+                                   (uint32_t)strlen(docs[d].path), NULL, 0,
+                                   docs[d].text, docs[d].len, NULL) == PIDX_OK,
+              "inputs add_doc");
+
+    /* a doc with many distinct tokens: exercises doc_slots growth */
+    {
+        char big[4096];
+        size_t off = 0;
+        for (int i = 0; i < 120; i++)
+            off += (size_t)snprintf(big + off, sizeof big - off, "tok%03d ", i);
+        CHECK(pidx_builder_add_doc(b, "many.txt", 8, NULL, 0, big, off, NULL) ==
+                  PIDX_OK,
+              "inputs add_doc many");
+    }
+    CHECK(pidx_builder_finish(b, path) == PIDX_OK, "inputs finish");
+
+    int err = 0;
+    pidx_reader *r = pidx_open(path, 0, &err);
+    CHECK(r != NULL, "inputs open");
+    if (!r)
+        return;
+    CHECK(pidx_doc_count(r) == n_inputs + 1, "inputs doc count");
+    pidx_scratch *s = pidx_scratch_new();
+    CHECK(s != NULL, "inputs scratch");
+    if (!s) {
+        pidx_close(r);
+        return;
+    }
+    pidx_hit hits[16];
+    uint32_t n = 0;
+
+    /* a one-character token is below PX_TERM_MIN: no hits, no crash */
+    CHECK(pidx_search(r, s, "x", 10, hits, &n) == PIDX_OK, "inputs short rc");
+    CHECK(n == 0, "inputs short token not indexed");
+
+    /* a 94-character identifier exceeds PX_TERM_MAX: not indexed as one term */
+    CHECK(pidx_search(r, s, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 10,
+                      hits, &n) == PIDX_OK,
+          "inputs long token rc");
+    CHECK(n == 0, "inputs long token not indexed");
+
+    /* ordinary terms survive the odd neighbours */
+    CHECK(pidx_search(r, s, "alpha", 10, hits, &n) == PIDX_OK, "inputs alpha rc");
+    CHECK(n == 2, "inputs alpha hits (nul + utf8 docs)");
+    CHECK(pidx_search(r, s, "same", 10, hits, &n) == PIDX_OK, "inputs same rc");
+    CHECK(n == 1, "inputs repeated term still one doc");
+    CHECK(pidx_search(r, s, "tok042", 10, hits, &n) == PIDX_OK, "inputs tok rc");
+    CHECK(n == 1, "inputs distinct tokens indexed");
+
+    pidx_scratch_free(s);
+    pidx_close(r);
+    remove(path);
+}
+
 /* -------------------------------------------------- concurrent readers */
 
 /* One reader shared by several threads with one scratch each is the documented
@@ -1274,6 +1363,7 @@ int main(int argc, char **argv) {
     test_graph(seed + 2000);
     test_modes_and_deletes();
     test_corruption();
+    test_builder_inputs();
     test_reader_robustness();
     test_concurrent_readers();
     test_view_alias_invariance();
