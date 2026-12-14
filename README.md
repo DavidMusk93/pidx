@@ -125,7 +125,7 @@ only that the remaining gap is accounted for.
 Build from source (gcc or any C11 compiler):
 
 ```sh
-make test        # deterministic seeded tests vs brute-force oracles
+make test        # seeded tests vs brute-force oracles, corruption + thread gates
 make test-filc   # same suite under Fil-C (FILCC=path/to/filcc)
 make test-cli    # collection CLI smoke test (add/delete/query)
 make bench        # emits docs/reports/benchmark-receipt.json

@@ -1721,6 +1721,32 @@ static int reader_lookup_term(const pidx_reader *r, const char *term,
             return -1;
         int c = term_cmp_slice(buf, tlen, term, len);
         if (c == 0) {
+            /* A damaged directory can point anywhere: clamp the posting and
+             * occurrence ranges to their own sections so a corrupt file
+             * produces an error instead of reading past the mapping. */
+            const px_section_t *ps = reader_section(r, "POST");
+            const px_section_t *os = reader_section(r, "POSI");
+            if (!ps)
+                return -1;
+            uint64_t post_end = ps->offset + ps->len;
+            if (meta.post_off > post_end ||
+                (uint64_t)meta.post_len > post_end - meta.post_off)
+                return -1;
+            if (meta.inline_postings) {
+                if (meta.df > PX_INLINE_MAX)
+                    return -1;
+            } else {
+                uint64_t cap_blocks =
+                    (uint64_t)(meta.post_len / PX_POST_HDR) + 1;
+                if ((uint64_t)meta.df > cap_blocks * PX_POST_BLOCK)
+                    return -1;
+            }
+            if (os) {
+                if (meta.occ_base > os->offset + os->len)
+                    return -1;
+            } else if (!meta.inline_postings) {
+                return -1; /* block postings need an occurrence section */
+            }
             meta.ordinal = blk * PX_TERM_BLOCK + x;
             *out = meta;
             return 0;
@@ -1932,6 +1958,22 @@ pidx_reader *pidx_open(const char *path, uint32_t flags, int *err) {
     {
         const px_section_t *posi_sec = reader_section(r, "POSI");
         r->posi_off = posi_sec ? posi_sec->offset : 0;
+    }
+    {
+        /* A lean open skips the CRC, so the cheap structural invariants are
+         * checked here: the doc store must be able to hold doc_count entries
+         * and the term block directory must fit inside TERM. */
+        const px_section_t *docs_sec = reader_section(r, "DOCS");
+        const px_section_t *term_sec = reader_section(r, "TERM");
+        if (!docs_sec ||
+            docs_sec->len < (uint64_t)r->doc_count * PX_DOC_ENTRY) {
+            local_err = PIDX_ERR_FORMAT;
+            goto done;
+        }
+        if (!term_sec || term_sec->len == 0) {
+            local_err = PIDX_ERR_FORMAT;
+            goto done;
+        }
     }
     {
         if (pthread_mutex_init(&r->idx_mu, NULL) != 0) {

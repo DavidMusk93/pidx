@@ -441,3 +441,24 @@ Aligned ratios after this round: synthetic 3.32× / 2.96× / 3.30× on single
 tokens and 1.26× on the AND; real headers 1.32× / 1.66× / 2.88× and **1.51×** on
 the AND. Digest `9fd7…` unchanged, oracle gate green on both corpora, four seeds
 green.
+
+## Round 38 (robustness and concurrency gates)
+
+Speed claims are only worth what happens when a file is not perfect. Two gates
+were added to `tests/dst.c`, and the first one immediately found a crash:
+
+| Gate                      | What it does                                                                                                          | What it found                                                                                             |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `test_reader_robustness`  | 200 variants of a valid index: 1–4 random byte flips, and truncations; each opens lean (no CRC) and runs four queries | a corrupted term directory could steer `post_off`/`post_len` past the mapping and **segfault** the reader |
+| `test_concurrent_readers` | one reader, four threads, one scratch each, 200 searches per thread; results must equal the single-threaded run       | passed once the crash was fixed                                                                           |
+
+The fix is structural validation where the corruption enters: a lean open now
+checks that DOCS can hold `doc_count` entries and TERM is non-empty, and every
+resolved term is clamped to its POST/POSI sections (posting range inside POST,
+inline terms bounded by the inline limit, blocked terms consistent with their
+payload size, occurrence base inside POSI). A damaged file then produces
+`PIDX_ERR_FORMAT` instead of a fault.
+
+Nothing about the valid path changed: digest `9fd7…`, oracle gate green on both
+corpora, four seeds green, aligned medians unchanged (`unsigned` 9.2 µs, real
+AND 28.3 µs, synthetic p50 0.0281 ms).

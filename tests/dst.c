@@ -9,6 +9,8 @@
 #include "pidx.h"
 #include "pgraph.h"
 
+#include <pthread.h>
+
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1068,6 +1070,199 @@ static void test_wide_df_prune(void) {
     remove(path);
 }
 
+/* ------------------------------------------------------- reader robustness */
+
+/* A reader must never crash on a damaged file and must never return more than
+ * k hits: silent corruption may surface as an error or as a wrong ranking, but
+ * not as a fault. This exercises random single-byte flips and truncations,
+ * which is what an interrupted write or a bad disk actually produces. */
+static void test_reader_robustness(void) {
+    const char *path = "/tmp/pidx-dst-robust.pidx";
+    const char *variant = "/tmp/pidx-dst-robust-bad.pidx";
+    gen_corpus(777, 60);
+    pidx_builder *b = pidx_builder_new(0);
+    CHECK(b != NULL, "robust builder_new");
+    for (int d = 0; d < n_docs; d++)
+        CHECK(pidx_builder_add_doc(b, doc_paths[d],
+                                   (uint32_t)strlen(doc_paths[d]), NULL, 0,
+                                   doc_texts[d], strlen(doc_texts[d]),
+                                   NULL) == PIDX_OK,
+              "robust add_doc");
+    CHECK(pidx_builder_finish(b, path) == PIDX_OK, "robust finish");
+
+    FILE *fp = fopen(path, "rb");
+    CHECK(fp != NULL, "robust read fixture");
+    if (!fp)
+        return;
+    fseek(fp, 0, SEEK_END);
+    long size = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    uint8_t *bytes = (uint8_t *)malloc((size_t)size);
+    CHECK(bytes != NULL, "robust buffer");
+    if (!bytes) {
+        fclose(fp);
+        return;
+    }
+    CHECK(fread(bytes, 1, (size_t)size, fp) == (size_t)size, "robust slurp");
+    fclose(fp);
+
+    pidx_hit hits[16];
+    uint32_t n = 0;
+    uint64_t opened = 0, refused = 0, queries = 0;
+    for (int round = 0; round < 200; round++) {
+        static uint8_t work[1 << 20];
+        if ((size_t)size > sizeof work) {
+            CHECK(0, "robust fixture too large for the work buffer");
+            break;
+        }
+        memcpy(work, bytes, (size_t)size);
+        /* flip 1..4 random bytes at random offsets */
+        for (int k = 1 + (int)rnd_below(4); k > 0; k--) {
+            uint32_t at = rnd_below((uint32_t)size);
+            work[at] ^= (uint8_t)(1u << rnd_below(8));
+        }
+        if (round % 10 == 9) {
+            /* truncate instead of flipping */
+            size_t keep = (size_t)(size / 2 + (long)rnd_below((uint32_t)(size / 2)));
+            FILE *out = fopen(variant, "wb");
+            if (out) {
+                fwrite(work, 1, keep, out);
+                fclose(out);
+            }
+        } else {
+            FILE *out = fopen(variant, "wb");
+            if (out) {
+                fwrite(work, 1, (size_t)size, out);
+                fclose(out);
+            }
+        }
+        int err = 0;
+        pidx_reader *r = pidx_open(variant, 0, &err);
+        if (!r) {
+            refused++;
+            continue;
+        }
+        opened++;
+        pidx_scratch *s = pidx_scratch_new();
+        if (s) {
+            static const char *qs[] = {"compute_magic", "engine", "alpha beta",
+                                       "inverted_index"};
+            for (size_t qi = 0; qi < sizeof qs / sizeof qs[0]; qi++) {
+                n = 0xFFFFFFFFu;
+                int rc = pidx_search(r, s, qs[qi], 10, hits, &n);
+                queries++;
+                CHECK(rc == PIDX_OK || rc == PIDX_ERR_FORMAT,
+                      "robust search returns ok or format error");
+                CHECK(n <= 10, "robust search never exceeds k");
+            }
+            pidx_scratch_free(s);
+        }
+        pidx_close(r);
+    }
+    CHECK(opened + refused == 200, "robust rounds all accounted for");
+    CHECK(queries > 0, "robust queries ran");
+    free(bytes);
+    remove(path);
+    remove(variant);
+}
+
+/* -------------------------------------------------- concurrent readers */
+
+/* One reader shared by several threads with one scratch each is the documented
+ * usage model (and the one a server with several pidx files relies on). The
+ * results must be identical to the single-threaded run. */
+typedef struct {
+    pidx_reader *r;
+    const char *query;
+    int rounds;
+    uint32_t expect_n;
+    pidx_hit expect[10];
+    int bad;
+} reader_thread_t;
+
+static void *reader_thread(void *arg) {
+    reader_thread_t *t = (reader_thread_t *)arg;
+    pidx_scratch *s = pidx_scratch_new();
+    if (!s) {
+        t->bad = 1;
+        return NULL;
+    }
+    pidx_hit hits[16];
+    for (int i = 0; i < t->rounds; i++) {
+        uint32_t n = 0;
+        if (pidx_search(t->r, s, t->query, 10, hits, &n) != PIDX_OK) {
+            t->bad = 1;
+            break;
+        }
+        if (n != t->expect_n) {
+            t->bad = 1;
+            break;
+        }
+        for (uint32_t h = 0; h < n; h++) {
+            if (hits[h].docid != t->expect[h].docid) {
+                t->bad = 1;
+                break;
+            }
+        }
+        if (t->bad)
+            break;
+    }
+    pidx_scratch_free(s);
+    return NULL;
+}
+
+static void test_concurrent_readers(void) {
+    const char *path = "/tmp/pidx-dst-threads.pidx";
+    gen_corpus(888, 200);
+    pidx_builder *b = pidx_builder_new(0);
+    CHECK(b != NULL, "thread builder_new");
+    for (int d = 0; d < n_docs; d++)
+        CHECK(pidx_builder_add_doc(b, doc_paths[d],
+                                   (uint32_t)strlen(doc_paths[d]), NULL, 0,
+                                   doc_texts[d], strlen(doc_texts[d]),
+                                   NULL) == PIDX_OK,
+              "thread add_doc");
+    CHECK(pidx_builder_finish(b, path) == PIDX_OK, "thread finish");
+
+    int err = 0;
+    pidx_reader *r = pidx_open(path, 0, &err);
+    CHECK(r != NULL, "thread open");
+    if (!r)
+        return;
+    static const char *qs[] = {"compute_magic", "engine", "alpha beta"};
+    enum { NTHREADS = 4 };
+    for (size_t qi = 0; qi < sizeof qs / sizeof qs[0]; qi++) {
+        pidx_scratch *s = pidx_scratch_new();
+        CHECK(s != NULL, "thread scratch");
+        if (!s)
+            continue;
+        reader_thread_t base;
+        memset(&base, 0, sizeof base);
+        uint32_t n = 0;
+        CHECK(pidx_search(r, s, qs[qi], 10, base.expect, &n) == PIDX_OK,
+              "thread reference search");
+        base.expect_n = n < 10 ? n : 10;
+        pidx_scratch_free(s);
+
+        pthread_t th[NTHREADS];
+        reader_thread_t args[NTHREADS];
+        for (int t = 0; t < NTHREADS; t++) {
+            args[t] = base;
+            args[t].r = r;
+            args[t].query = qs[qi];
+            args[t].rounds = 200;
+            CHECK(pthread_create(&th[t], NULL, reader_thread, &args[t]) == 0,
+                  "thread spawn");
+        }
+        for (int t = 0; t < NTHREADS; t++) {
+            pthread_join(th[t], NULL);
+            CHECK(args[t].bad == 0, "concurrent results match single-threaded");
+        }
+    }
+    pidx_close(r);
+    remove(path);
+}
+
 int main(int argc, char **argv) {
     uint64_t seed = 1;
     if (argc > 1)
@@ -1079,6 +1274,8 @@ int main(int argc, char **argv) {
     test_graph(seed + 2000);
     test_modes_and_deletes();
     test_corruption();
+    test_reader_robustness();
+    test_concurrent_readers();
     test_view_alias_invariance();
     test_wide_df_prune();
     if (failures) {
