@@ -69,10 +69,21 @@ docs(t) is a subset of docs(v), so an AND over raw tokens already implies
 every view constraint, and scoring the views again would count one
 occurrence more than once (v0.23.0).
 
-Inline postings: terms with df <= 4 keep their postings in POST
-as a compact varint stream (`docid_delta, tf, nocc`, then
-`nocc x (seq_delta, line_delta)`) with no block header and no
-POSI entry; bit 31 of the TERM `df` field marks the mode.
+Block payload (v5): each block's entries are `gaps, tfs` — two
+FOR-packed streams, no occurrence-count stream. An occurrence count is
+always `min(tf, PX_OCC_STORE_CAP)`, so storing it independent of `tf`
+would be redundant; the reader derives it. Dropping the stream cut POST
+from 13.50 MiB to 10.86 MiB on the comparison corpus (v0.28.0).
+
+Inline postings: terms with df <= PX_INLINE_MAX keep their postings in POST
+as a compact varint stream (`docid_delta, tf`, then
+`min(tf, PX_OCC_STORE_CAP) x (seq_delta, line_delta)`) with no block header
+and no POSI entry; bit 31 of the TERM `df` field marks the mode.
+
+Occurrences (POSI): per posting, FOR-packed `seq_delta` and `line_delta`
+streams over the block's occurrences, up to PX_OCC_STORE_CAP pairs per
+posting. The line numbers are redundant with the sequence plus a per-doc
+line-start table and are scheduled for removal (roadmap A5a, worth ~5 MiB).
 
 DELE (optional section): tombstone bitmap over docids (bit i =
 byte i/8, bit i%8), written by builders that saw explicit deletes
@@ -84,8 +95,8 @@ never renumbered — deleted docs keep their DOCS entries.
 
 Open is lean by default: no CRC scan and no term-directory walk at
 open (the directory builds lazily on first lookup; the multi-term path
-drives from the rarest posting list and needs no per-term suffix maxima
-lazily per term). Pass `PIDX_OPEN_VERIFY_CRC` to verify on open;
+drives from the rarest posting list and keeps no per-term suffix maxima).
+Pass `PIDX_OPEN_VERIFY_CRC` to verify on open;
 CLI `verify` does exactly that.
 
 Incremental collections (CLI): a directory holds one merged

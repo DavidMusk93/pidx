@@ -30,14 +30,19 @@ the price of random access (block headers, restart tables, alignment).
 
 ```text
 terms=1249 postings=8342186 occ_pairs=10840535
-bytes  TERM=0.02 POST=13.50 POSI=15.45 DOCS=0.38 STRN=0.25 total=29.61 MiB
+bytes  TERM=0.02 POST=10.86 POSI=15.45 DOCS=0.38 STRN=0.25 total=26.97 MiB
 ideal  docid=2.71 tf=0.90 occ=11.20 total=14.81 MiB (14.89 bits/posting)
-ratio  postings section vs ideal = 1.96x (POST+POSI 28.95 MiB vs 14.81 MiB)
+ratio  postings section vs ideal = 1.78x (POST+POSI 26.31 MiB vs 14.81 MiB)
 ```
+
+Since v0.28.0 the POST payload carries two streams instead of three: an
+occurrence count is always `min(tf, PX_OCC_STORE_CAP)`, so it is derived
+rather than stored. That single derived field was 2.64 MiB of the index.
 
 | Stream | Spent | Bound | Overhead | Where it goes |
 | --- | ---: | ---: | ---: | --- |
-| doc ids + tf + nocc (POST) | 13.50 MiB | 3.61 MiB (docid+tf only) | ≥ 2.7× | FOR width is chosen per 64-posting block from the block maximum; one large `tf` or `nocc` in a block widens all 64 entries |
+| doc ids + tf (POST, v0.28) | 10.86 MiB | 3.61 MiB | 3.0× | FOR width is chosen per 64-posting block from the block maximum; one large `tf` in a block widens all 64 entries |
+| ~~nocc stream~~ | ~~2.64 MiB~~ | 0 | — | removed: it is `min(tf, PX_OCC_STORE_CAP)` by construction |
 | positions (POSI) | 15.45 MiB | 11.20 MiB | 1.38× | each occurrence stores a token sequence **and** a line number, but the line is a function of the sequence |
 | directory / docs / strings | 0.65 MiB | — | — | fixed per-term and per-doc metadata |
 
@@ -72,8 +77,8 @@ the frontier, and why A6 (parallelism) and A7 (decode throughput) come after.
 
 | # | Change | Modelled saving | Risk |
 | --- | --- | --- | --- |
-| A5a | drop line numbers from POSI; add a per-doc line-start table | POSI 15.45 → ~8.8 MiB, table +1.6 MiB | phrase mode must recompute lines; needs a v2 occurrence codec |
-| A5b | move `nocc` into its own stream (entropy-coded, not FOR-64) | POST −2…3 MiB | one more stream to decode |
+| A5a | drop line numbers from POSI; add a per-doc line-start table | POSI 15.45 → ~8.8 MiB, table +1.6 MiB | phrase mode must recompute lines; needs a v6 occurrence codec |
+| A5b | **done in v0.28.0**: `nocc` was not moved to its own stream but removed — it is derivable from `tf` | POST 13.50 → 10.86 MiB (measured) | none: fewer streams, fewer decodes |
 | A5c | per-stream bit width heuristics (split hot/cold within a block) | POST −1…2 MiB | more headers, slower random access |
 | A6 | intra-query parallelism | latency ÷ cores at 4 threads | coordination; no format change |
 | A7 | decode throughput (unpack in 128-bit lanes) | up to 1.3× on decode-heavy queries | share of decode is 13 % of self time |

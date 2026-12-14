@@ -66,24 +66,26 @@ Host `benchmark-host`, gcc 12.2.0 `-O3`, tantivy 0.22.1 (1 writer thread),
 
 | Query class | pidx | tantivy | ratio |
 | --- | ---: | ---: | ---: |
-| single token, df 6.6 k (`term_99`) | 40.5 µs | 78.5 µs | **1.94× faster** |
-| single token, df 6.6 k (`term100`) | 42.4 µs | 74.0 µs | 1.7× |
-| single token, df 15.6 k (`term_3`) | 52.8 µs | 156.9 µs | **2.97× faster** |
-| single token, df 6.6 k (`term_999`) | 34.2 µs | 74.9 µs | **2.19× faster** |
-| two-token AND (2 200 hits) | 246–262 µs | 267–292 µs | parity (ratio withheld: the Rust arm failed the stability gate on one repeat) |
+| single token, df 6.6 k (`term_99`) | 38.4 µs | 76.7 µs | **2.00× faster** |
+| single token, df 6.6 k (`term100`) | 42.2 µs | 74.4 µs | **1.76× faster** |
+| single token, df 15.6 k (`term_3`) | 53.0 µs | 157.7 µs | **2.97× faster** |
+| single token, df 6.6 k (`term_999`) | 35.2 µs | 75.1 µs | **2.13× faster** |
+| two-token AND (2 200 hits) | 257.4 µs | 262.1 µs | **1.02×** |
 
 | Index / build | pidx | tantivy | ratio |
 | --- | ---: | ---: | ---: |
-| index size | 31.0 MB | 22.1 MB | **1.40× larger** |
+| index size | 28.3 MB | 22.1 MB | **1.28× larger** |
 | build wall time | 5.4–5.8 s | 9.0–10.4 s | 0.55× |
 | build peak RSS | 55.8 MiB | 80.8 MiB | 0.69× |
 
 Where we trail, and why, is stated as a cost model rather than a claim:
 [`docs/cost-model.md`](docs/cost-model.md) derives the information-theoretic
 bound for this data (14.8 MiB for the postings, i.e. 14.9 bits per posting)
-and shows the artifact spends 1.96× that — POSI stores a line number that is a
+and shows the artifact spends 1.78× that — POSI stores a line number that is a
 function of the token sequence, and POST is block-uniform FOR rather than
-entropy-coded. Closing that gap is roadmap item A5.
+entropy-coded. The occurrence-count stream was already removed in v0.28.0
+(it is `min(tf, 16)` by construction), which took the index from 31.0 to
+28.3 MB; dropping the line numbers is the next item (A5a, worth ~5 MB).
 
 Reproduce: `make compare` (aligned latency + recall), `make build-mem`
 (streaming build footprint), `make cost-model` (bytes vs bound).
