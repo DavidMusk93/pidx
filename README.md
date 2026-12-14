@@ -47,6 +47,28 @@ Highlights:
 - **Doc store payloads.** Per-doc path + caller payload (e.g. line
   previews) stored verbatim in the same file; readers get zero-copy
   slices into the mapping.
+- **One file, seven sections.** `STRN` (paths + payloads), `DOCS` (per-doc
+  path/payload spans and token length), `POST` (64-posting blocks), `POSI`
+  (occurrence sequences), `LIDX` (per-doc line transitions), `TERM`
+  (front-coded dictionary with a restart table every 8 entries), optional
+  `DELE`; then a section directory and a trailing CRC32C. A block header is 16
+  bytes — first/last docid, the block's `max tf-norm` bound, and two `u16`
+  lengths; the postings-per-block count is derived from the term's `df` and the
+  block index, so it is not stored. Block payload is two FOR streams (docid
+  gaps, term frequencies) with a per-stream width and a varint exception list,
+  each stream headed by a varint minimum, a byte width and a varint exception
+  count.
+- **Derived, never stored.** Occurrence counts are `min(tf, 16)`; line numbers
+  follow from the token sequence plus `LIDX`; the block posting count follows
+  from `df`. Each of those was worth real bytes (3.4 MiB of stream headers,
+  2.6 MiB of counts, 2.5 MiB of line deltas) and none of them was information.
+- **What the reader guarantees.** Open is lean (no CRC scan, no dictionary
+  walk); a damaged file yields `PIDX_ERR_FORMAT` rather than a fault, because
+  every offset resolved from the file is clamped to its own section. Searching
+  never exceeds `k` hits, never allocates on the hot path (one scratch per
+  thread), and one reader may be shared by threads that each hold their own
+  scratch. `pidx_search_reference` exists as the exhaustive oracle those claims
+  are checked against.
 - **Companion graph sidecar.** `pgraph` (CSR + CSC, same format family,
   shared docid space) serves import/call/co-change adjacency. See
   [`docs/graph.md`](docs/graph.md) for why it is a separate library.
@@ -104,6 +126,26 @@ net loss. The remaining bytes are the structure's price for 64-posting random
 access, not slack. (Exception
 coding is already inside the format: `pack_for` picks a width and an exception
 list per 64-value stream.)
+
+### Gates
+
+Every claim above is the output of a gate, and each gate can be run on its own:
+
+| Gate        | Command                               | What it proves                                                                    |
+| ----------- | ------------------------------------- | --------------------------------------------------------------------------------- |
+| Oracle      | part of `make bench` / `make compare` | the fast path reproduces the exhaustive scan's top-k, docids **and** float scores |
+| Alignment   | `make compare`                        | both arms resolved the same terms against the same `df` before any ratio          |
+| Stability   | inside both harnesses                 | relMAD ≤ 0.10; an unstable arm yields no ratio                                    |
+| Determinism | `make test`                           | four seeds against brute-force oracles, incl. a saturated wide-df fixture         |
+| Sanitizers  | `make test-asan`                      | ASan + UBSan + leak checking over the same suite                                  |
+| Corruption  | `make test`                           | 200 damaged/truncated variants: no fault, never more than `k` hits                |
+| Concurrency | `make test`                           | four threads on one reader reproduce single-threaded results                      |
+| Inputs      | `make test`                           | empty files, NUL bytes, over-long identifiers, non-ASCII bytes                    |
+| Layout      | `make lint-docs`                      | Markdown tables and ASCII graphs (flowkit `md-lint`)                              |
+
+The last four were added after the engine was fast, and two of them found real
+defects: the corruption gate found a segfault under a lean open, the sanitizer
+gate found both a leak on a damaged-file retry path and a `memcpy(dst, NULL, 0)`.
 
 Reproduce: `make compare` (aligned latency + recall), `make build-mem`
 (streaming build footprint), `make cost-model` (bytes vs the entropy bound,

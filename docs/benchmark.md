@@ -1,5 +1,20 @@
 # Benchmark (receipt-rendered)
 
+Every number on this page comes from a run of one of the gates below; a claim
+that no gate covers is not made here.
+
+| Gate        | Command                                            | Proves                                                           |
+| ----------- | -------------------------------------------------- | ---------------------------------------------------------------- |
+| Oracle      | inside `make bench` / `make compare`               | fast path == exhaustive reference scan (docids and float scores) |
+| Alignment   | `make compare`                                     | both engines resolved the same term set against the same `df`    |
+| Determinism | `make test`                                        | four seeds vs brute-force oracles, saturated fixture included    |
+| Sanitizers  | `make test-asan`                                   | ASan + UBSan + leaks over the same suite                         |
+| Corruption  | `make test`                                        | 200 damaged variants: no fault, never more than `k` hits         |
+| Concurrency | `make test`                                        | four threads on one reader match the single-threaded run         |
+| Cost model  | `make cost-model`                                  | shipped bytes against the data's own entropy bound               |
+| Headroom    | `make for-headroom` / `for-widths` / `ef-headroom` | whether a candidate encoding can still beat what ships           |
+| Layout      | `make lint-docs`                                   | Markdown tables and ASCII graphs                                 |
+
 ## Auto-bench perf loop (v0.8.0)
 
 Continuous optimization is adjudicated by flowkit `auto_bench`:
