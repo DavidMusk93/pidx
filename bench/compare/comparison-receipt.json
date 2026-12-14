@@ -1,12 +1,12 @@
 {
   "schema": "pidx-compare-receipt.v1",
-  "git_rev": "acc61e5",
+  "git_rev": "351d75b",
   "corpus": {
     "docs": 20000,
     "bytes": 69029413
   },
   "pidx": {
-    "build_seconds": 3.896,
+    "build_seconds": 3.558,
     "index_bytes": 25766828,
     "terms": 1249
   },
@@ -14,7 +14,7 @@
     "version": "0.22.1",
     "writer_threads": 1,
     "distinct_terms_approx": 1249,
-    "build_seconds": 9.329,
+    "build_seconds": 8.434,
     "index_bytes": 22119319
   },
   "alignment": {
@@ -38,22 +38,22 @@
         }
       ],
       "repeats": 3,
-      "pidx_median_us": 36.93,
-      "tantivy_median_us": 80.72,
+      "pidx_median_us": 37.59,
+      "tantivy_median_us": 78.27,
       "pidx_median_us_spread": [
-        36.9,
-        36.4,
-        41.2
+        37.6,
+        41.8,
+        36.1
       ],
       "tantivy_median_us_spread": [
-        79.9,
-        90.0,
-        80.7
+        124.6,
+        78.3,
+        76.4
       ],
-      "pidx_p95_us": 59.04,
-      "tantivy_p95_us": 120.23,
+      "pidx_p95_us": 41.08,
+      "tantivy_p95_us": 107.49,
       "pidx_stable": true,
-      "tantivy_stable": true,
+      "tantivy_stable": false,
       "recall_at_10_vs_tantivy": 1.0,
       "pidx_top10": [
         7042,
@@ -79,7 +79,7 @@
         4315,
         9873
       ],
-      "speedup_median_x": 2.19
+      "speedup_median_x": null
     },
     {
       "query": "term100",
@@ -97,21 +97,21 @@
         }
       ],
       "repeats": 3,
-      "pidx_median_us": 46.62,
-      "tantivy_median_us": 189.41,
+      "pidx_median_us": 41.34,
+      "tantivy_median_us": 81.65,
       "pidx_median_us_spread": [
-        40.9,
-        46.6,
-        47.7
+        41.3,
+        46.2,
+        39.5
       ],
       "tantivy_median_us_spread": [
-        200.1,
-        189.4,
-        81.8
+        240.2,
+        81.7,
+        79.5
       ],
-      "pidx_p95_us": 83.85,
-      "tantivy_p95_us": 121.58,
-      "pidx_stable": false,
+      "pidx_p95_us": 48.86,
+      "tantivy_p95_us": 98.45,
+      "pidx_stable": true,
       "tantivy_stable": true,
       "recall_at_10_vs_tantivy": 0.9,
       "pidx_top10": [
@@ -138,7 +138,7 @@
         8960,
         9873
       ],
-      "speedup_median_x": null
+      "speedup_median_x": 1.98
     },
     {
       "query": "term_3",
@@ -156,20 +156,20 @@
         }
       ],
       "repeats": 3,
-      "pidx_median_us": 51.67,
-      "tantivy_median_us": 164.83,
+      "pidx_median_us": 52.8,
+      "tantivy_median_us": 160.67,
       "pidx_median_us_spread": [
-        51.5,
-        51.7,
-        51.7
+        52.8,
+        57.2,
+        51.4
       ],
       "tantivy_median_us_spread": [
-        164.8,
-        162.5,
-        165.7
+        367.4,
+        160.7,
+        154.8
       ],
-      "pidx_p95_us": 69.83,
-      "tantivy_p95_us": 234.77,
+      "pidx_p95_us": 63.2,
+      "tantivy_p95_us": 197.92,
       "pidx_stable": true,
       "tantivy_stable": true,
       "recall_at_10_vs_tantivy": 1.0,
@@ -197,7 +197,7 @@
         4927,
         9556
       ],
-      "speedup_median_x": 3.19
+      "speedup_median_x": 3.04
     },
     {
       "query": "term_999",
@@ -215,21 +215,21 @@
         }
       ],
       "repeats": 3,
-      "pidx_median_us": 33.85,
-      "tantivy_median_us": 78.64,
+      "pidx_median_us": 33.79,
+      "tantivy_median_us": 80.72,
       "pidx_median_us_spread": [
-        33.9,
-        34.2,
-        33.8
+        33.8,
+        47.1,
+        32.8
       ],
       "tantivy_median_us_spread": [
-        78.6,
-        75.9,
-        81.7
+        223.2,
+        80.7,
+        74.5
       ],
-      "pidx_p95_us": 46.19,
-      "tantivy_p95_us": 121.23,
-      "pidx_stable": true,
+      "pidx_p95_us": 38.25,
+      "tantivy_p95_us": 113.07,
+      "pidx_stable": false,
       "tantivy_stable": true,
       "recall_at_10_vs_tantivy": 1.0,
       "pidx_top10": [
@@ -256,7 +256,7 @@
         18455,
         9608
       ],
-      "speedup_median_x": 2.32
+      "speedup_median_x": null
     },
     {
       "query": "term100 term_99",
@@ -282,20 +282,20 @@
         }
       ],
       "repeats": 3,
-      "pidx_median_us": 249.83,
-      "tantivy_median_us": 269.7,
+      "pidx_median_us": 252.73,
+      "tantivy_median_us": 268.87,
       "pidx_median_us_spread": [
-        249.8,
-        255.9,
-        241.4
+        252.7,
+        264.7,
+        246.3
       ],
       "tantivy_median_us_spread": [
-        269.7,
-        265.8,
-        274.9
+        268.9,
+        269.8,
+        262.4
       ],
-      "pidx_p95_us": 276.81,
-      "tantivy_p95_us": 330.12,
+      "pidx_p95_us": 274.47,
+      "tantivy_p95_us": 305.36,
       "pidx_stable": true,
       "tantivy_stable": true,
       "recall_at_10_vs_tantivy": 0.9,
@@ -323,8 +323,8 @@
         6796,
         7077
       ],
-      "speedup_median_x": 1.08
+      "speedup_median_x": 1.06
     }
   ],
-  "generated_at_unix": 1797208111
+  "generated_at_unix": 1797214299
 }

@@ -256,9 +256,8 @@ static size_t unpack_for(const uint8_t *p, const uint8_t *end, uint32_t n,
 typedef struct {
     uint32_t docid;
     uint32_t tf;
-    uint32_t *seqs;
-    uint32_t *lines;
     uint32_t n_lines;
+    uint32_t occ_off; /* byte offset into b->small_arena: lines then seqs */
 } bposting_t;
 
 /* One 64-posting block under assembly: raw entries plus their occurrence
@@ -281,21 +280,26 @@ typedef struct {
     uint32_t occ_n;
 } bblk_t;
 
+/* Per-term block buffers: only terms that stream blocks allocate one, and
+ * they live in one side array so the hash-table entry stays small. The entry
+ * size is what a dictionary-heavy corpus pays for -- 262k slots at 48 bytes
+ * instead of 104. */
 typedef struct {
-    char *term;
+    px_buf_t posts;
+    px_buf_t occs;
+} bterm_bufs_t;
+
+typedef struct {
+    char *term; /* stable chunk of b->str_pool */
     uint32_t len;
     uint64_t hash;
     uint32_t df;
     /* Terms below the inline threshold keep raw postings: the inline stream
-     * is a different encoding and needs the whole list. Bounded by
-     * PX_INLINE_MAX postings per term. */
-    bposting_t *small;
+     * is a different encoding and needs the whole list. Slots live in
+     * b->small_arena, indexed by offset. */
+    uint32_t small_idx;
     uint32_t small_cap;
-    /* Block mode: the exact POST/POSI bytes of this term, in block order.
-     * Held instead of 32-byte posting structs, so builder memory is the
-     * encoded index size rather than the posting count. */
-    px_buf_t posts;
-    px_buf_t occs;
+    uint32_t bufs_idx; /* into b->term_bufs, UINT32_MAX when unused */
     bblk_t *blk;
 } bterm_t;
 
@@ -333,6 +337,16 @@ struct pidx_builder {
     } *doc_slots;
     uint32_t doc_slots_cap;
     uint32_t doc_gen;
+    /* Shared pools: chunked (never-moving) term strings, one arena for the
+     * small posting slots, one side array for per-term block buffers. */
+    struct str_chunk {
+        struct str_chunk *next;
+        size_t used, cap;
+        char data[];
+    } *str_chunk;
+    px_buf_t small_arena;
+    bterm_bufs_t *term_bufs;
+    uint32_t n_term_bufs, cap_term_bufs;
     struct doc_term {
         const char *s;
         uint32_t len;
@@ -353,30 +367,22 @@ struct pidx_builder {
     uint32_t k_cap;
 };
 
-static void *builder_arena_alloc(pidx_builder *b, size_t bytes) {
-    bytes = (bytes + 7u) & ~(size_t)7u;
-    struct arena_chunk *ch = b->arena_head;
-    if (!ch || ch->used + bytes > ch->cap) {
-        size_t cap = bytes > (1u << 20) ? bytes : (1u << 20);
-        ch = (struct arena_chunk *)malloc(sizeof *ch + cap);
-        if (!ch)
-            return NULL;
-        ch->next = b->arena_head;
-        ch->used = 0;
-        ch->cap = cap;
-        b->arena_head = ch;
-    }
-    void *p = ch->data + ch->used;
-    ch->used += bytes;
-    return p;
+/* Reserve room for `extra` more bytes in the term-slot arena, growing
+ * geometrically: px_buf_reserve's 1.25x steps would copy the whole arena
+ * tens of times on a multi-MB build. */
+static int bt_arena_reserve(pidx_builder *b, size_t extra) {
+    size_t need = b->small_arena.len + extra;
+    if (need <= b->small_arena.cap)
+        return 0;
+    size_t cap = b->small_arena.cap ? b->small_arena.cap * 2 : (1u << 16);
+    while (cap < need)
+        cap *= 2;
+    return px_buf_reserve(&b->small_arena, cap);
 }
 
-/* Close the block under assembly: pack gaps/tfs/noccs and the occurrence
- * deltas, then append header+payload to the term's POST bytes and the
- * occurrence bytes to its POSI bytes. max_norm is left zero here and
- * patched by builder_patch_bounds() once the corpus average length is
- * known; max_tf is exact now. */
-static int bt_flush_block(bterm_t *t) {
+static bterm_bufs_t *bt_bufs(pidx_builder *b, bterm_t *t, int create);
+
+static int bt_flush_block(pidx_builder *b, bterm_t *t) {
     bblk_t *k = t->blk;
     if (!k || k->n == 0)
         return PIDX_OK;
@@ -418,10 +424,13 @@ static int bt_flush_block(bterm_t *t) {
         px_put_u32le(hdr + 16, (uint32_t)occbuf.len);
         px_put_u32le(hdr + 20, k->docs[0]);
         px_put_u32le(hdr + 24, k->docs[k->n - 1]);
-        if (px_buf_push(&t->posts, hdr, sizeof hdr) != 0 ||
-            px_buf_push(&t->posts, block.data, block.len) != 0)
+        bterm_bufs_t *tb = bt_bufs(b, t, 1);
+        if (!tb)
             goto done;
-        if (occbuf.len && px_buf_push(&t->occs, occbuf.data, occbuf.len) != 0)
+        if (px_buf_push(&tb->posts, hdr, sizeof hdr) != 0 ||
+            px_buf_push(&tb->posts, block.data, block.len) != 0)
+            goto done;
+        if (occbuf.len && px_buf_push(&tb->occs, occbuf.data, occbuf.len) != 0)
             goto done;
     }
     rc = PIDX_OK;
@@ -469,6 +478,54 @@ static int bt_blk_add(bterm_t *t, uint32_t docid, uint32_t tf,
     return PIDX_OK;
 }
 
+/* Copy a term into the builder's chunked string pool; the pointer stays
+ * valid for the builder's lifetime (a 140k-term corpus would otherwise pay
+ * 140k allocations plus headers and fragmentation). */
+static char *bt_str_alloc(pidx_builder *b, const char *s, uint32_t len) {
+    size_t need = (size_t)len + 1;
+    struct str_chunk *ch = b->str_chunk;
+    if (!ch || ch->used + need > ch->cap) {
+        size_t cap = 64u << 10;
+        if (need > cap)
+            cap = need;
+        ch = (struct str_chunk *)malloc(sizeof *ch + cap);
+        if (!ch)
+            return NULL;
+        ch->next = b->str_chunk;
+        ch->used = 0;
+        ch->cap = cap;
+        b->str_chunk = ch;
+    }
+    /* Chunks never move, so previously returned pointers stay valid -- the
+     * whole point of pooling instead of  realloc'ing one buffer. */
+    char *out = ch->data + ch->used;
+    memcpy(out, s, len);
+    out[len] = '\0';
+    ch->used += need;
+    return out;
+}
+
+/* Per-term block buffers, created on first use. */
+static bterm_bufs_t *bt_bufs(pidx_builder *b, bterm_t *t, int create) {
+    if (t->bufs_idx != UINT32_MAX)
+        return &b->term_bufs[t->bufs_idx];
+    if (!create)
+        return NULL;
+    if (b->n_term_bufs == b->cap_term_bufs) {
+        uint32_t ncap = b->cap_term_bufs ? b->cap_term_bufs * 2 : 1024;
+        bterm_bufs_t *nb =
+            (bterm_bufs_t *)realloc(b->term_bufs, (size_t)ncap * sizeof *nb);
+        if (!nb)
+            return NULL;
+        memset(nb + b->cap_term_bufs, 0,
+               (size_t)(ncap - b->cap_term_bufs) * sizeof *nb);
+        b->term_bufs = nb;
+        b->cap_term_bufs = ncap;
+    }
+    t->bufs_idx = b->n_term_bufs++;
+    return &b->term_bufs[t->bufs_idx];
+}
+
 static int bterm_push_posting(pidx_builder *b, bterm_t *t, uint32_t docid,
                               uint32_t tf,
                               const uint32_t *seqs, const uint32_t *lines,
@@ -481,31 +538,41 @@ static int bterm_push_posting(pidx_builder *b, bterm_t *t, uint32_t docid,
             uint32_t ncap = t->small_cap ? t->small_cap * 2 : 2;
             if (ncap > PX_INLINE_MAX)
                 ncap = PX_INLINE_MAX;
-            bposting_t *ns =
-                (bposting_t *)realloc(t->small, (size_t)ncap * sizeof *ns);
-            if (!ns)
+            size_t bytes = (size_t)ncap * sizeof(bposting_t);
+            if (bt_arena_reserve(b, bytes) != 0)
                 return PIDX_ERR_NOMEM;
-            memset(ns + t->small_cap, 0,
-                   (size_t)(ncap - t->small_cap) * sizeof *ns);
-            t->small = ns;
+            uint32_t at = (uint32_t)b->small_arena.len;
+            b->small_arena.len += bytes;
+            memset(b->small_arena.data + at, 0, bytes);
+            if (t->small_idx != UINT32_MAX && t->df)
+                memcpy(b->small_arena.data + at,
+                       b->small_arena.data + t->small_idx,
+                       (size_t)t->df * sizeof(bposting_t));
+            t->small_idx = at;
             t->small_cap = ncap;
+            (void)at;
         }
-        bposting_t *p = &t->small[t->df];
+        /* Append the occurrence bytes first: the arena may reallocate, so
+         * the slot pointer must be taken afterwards. */
+        uint32_t occ_off = 0;
+        if (n_lines) {
+            size_t bytes = (size_t)n_lines * 2 * sizeof(uint32_t);
+            if (bt_arena_reserve(b, bytes) != 0)
+                return PIDX_ERR_NOMEM;
+            occ_off = (uint32_t)b->small_arena.len;
+            b->small_arena.len += bytes;
+            uint32_t *pool = (uint32_t *)(void *)(b->small_arena.data + occ_off);
+            memcpy(pool, lines, (size_t)n_lines * sizeof(uint32_t));
+            memcpy(pool + n_lines, seqs, (size_t)n_lines * sizeof(uint32_t));
+        }
+        bposting_t *p = (bposting_t *)(void *)(b->small_arena.data +
+                                               t->small_idx +
+                                               (size_t)t->df *
+                                                   sizeof(bposting_t));
         p->docid = docid;
         p->tf = tf;
         p->n_lines = n_lines;
-        p->lines = NULL;
-        p->seqs = NULL;
-        if (n_lines) {
-            uint32_t *pool = (uint32_t *)builder_arena_alloc(
-                b, (size_t)n_lines * 2 * sizeof(uint32_t));
-            if (!pool)
-                return PIDX_ERR_NOMEM;
-            p->lines = pool;
-            p->seqs = pool + n_lines;
-            memcpy(p->lines, lines, (size_t)n_lines * sizeof(uint32_t));
-            memcpy(p->seqs, seqs, (size_t)n_lines * sizeof(uint32_t));
-        }
+        p->occ_off = occ_off;
         t->df++;
         return PIDX_OK;
     }
@@ -516,18 +583,24 @@ static int bterm_push_posting(pidx_builder *b, bterm_t *t, uint32_t docid,
         if (!t->blk)
             return PIDX_ERR_NOMEM;
         for (uint32_t i = 0; i < t->df; i++) {
-            bposting_t *p = &t->small[i];
-            int rc = bt_blk_add(t, p->docid, p->tf, p->seqs, p->lines,
-                                p->n_lines);
+            bposting_t *p = (bposting_t *)(void *)(b->small_arena.data +
+                                                   t->small_idx +
+                                                   (size_t)i *
+                                                       sizeof(bposting_t));
+            uint32_t *pool = p->n_lines
+                                 ? (uint32_t *)(void *)(b->small_arena.data +
+                                                        p->occ_off)
+                                 : NULL;
+            int rc = bt_blk_add(t, p->docid, p->tf, pool ? pool + p->n_lines : NULL,
+                                pool, p->n_lines);
             if (rc != PIDX_OK)
                 return rc;
         }
-        free(t->small);
-        t->small = NULL;
+        t->small_idx = UINT32_MAX;
         t->small_cap = 0;
     }
     if (t->blk->n == PX_POST_BLOCK) {
-        int rc = bt_flush_block(t);
+        int rc = bt_flush_block(b, t);
         if (rc != PIDX_OK)
             return rc;
     }
@@ -540,8 +613,11 @@ static int bterm_push_posting(pidx_builder *b, bterm_t *t, uint32_t docid,
  * length-normalized tf, so it has to be derived from the packed entries;
  * gaps and tfs are the first two streams of the payload. */
 static int builder_patch_bounds(const pidx_builder *b, bterm_t *t) {
-    uint8_t *p = t->posts.data;
-    uint8_t *end = t->posts.data + t->posts.len;
+    if (t->bufs_idx == UINT32_MAX)
+        return 0;
+    const bterm_bufs_t *tb = &b->term_bufs[t->bufs_idx];
+    uint8_t *p = tb->posts.data;
+    uint8_t *end = tb->posts.data + tb->posts.len;
     while (p && p + PX_POST_HDR <= end) {
         uint32_t n = px_get_u32le(p + 8);
         uint32_t entry_len = px_get_u32le(p + 12);
@@ -616,11 +692,9 @@ static bterm_t *builder_term(pidx_builder *b, const char *s, uint32_t len,
             return NULL;
         return builder_term(b, s, len, create);
     }
-    char *dup = (char *)malloc((size_t)len + 1);
+    char *dup = bt_str_alloc(b, s, len);
     if (!dup)
         return NULL;
-    memcpy(dup, s, len);
-    dup[len] = '\0';
     at = (uint32_t)(h & (b->table_size - 1));
     while (b->terms[at].term)
         at = (at + 1) & (b->table_size - 1);
@@ -629,6 +703,8 @@ static bterm_t *builder_term(pidx_builder *b, const char *s, uint32_t len,
     t->term = dup;
     t->len = len;
     t->hash = h;
+    t->small_idx = UINT32_MAX;
+    t->bufs_idx = UINT32_MAX;
     b->n_terms++;
     return t;
 }
@@ -1071,28 +1147,27 @@ void pidx_builder_free(pidx_builder *b) {
         return;
     if (b->terms) {
         for (uint32_t i = 0; i < b->table_size; i++) {
-            if (b->terms[i].term) {
-                /* small-term occ arrays live in the arena (freed below) */
-                free(b->terms[i].small);
-                px_buf_free(&b->terms[i].posts);
-                px_buf_free(&b->terms[i].occs);
-                if (b->terms[i].blk) {
-                    free(b->terms[i].blk->seqs);
-                    free(b->terms[i].blk->lines);
-                    free(b->terms[i].blk);
-                }
-                free(b->terms[i].term);
+            if (b->terms[i].term && b->terms[i].blk) {
+                free(b->terms[i].blk->seqs);
+                free(b->terms[i].blk->lines);
+                free(b->terms[i].blk);
             }
         }
     }
+    for (uint32_t i = 0; i < b->n_term_bufs; i++) {
+        px_buf_free(&b->term_bufs[i].posts);
+        px_buf_free(&b->term_bufs[i].occs);
+    }
+    free(b->term_bufs);
     {
-        struct arena_chunk *ch = b->arena_head;
+        struct str_chunk *ch = b->str_chunk;
         while (ch) {
-            struct arena_chunk *next = ch->next;
+            struct str_chunk *next = ch->next;
             free(ch);
             ch = next;
         }
     }
+    px_buf_free(&b->small_arena);
     px_buf_free(&b->scratch_lower);
     px_buf_free(&b->lidx);
     free(b->lidx_off);
@@ -1201,7 +1276,7 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
         bterm_t *term = sorted[t];
         if (!term->blk)
             continue;
-        if (bt_flush_block(term) != PIDX_OK)
+        if (bt_flush_block(b, term) != PIDX_OK)
             goto done;
         if (builder_patch_bounds(b, term) != 0)
             goto done;
@@ -1209,15 +1284,20 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
     uint64_t posi_at = 0;
     for (uint32_t t = 0; t < n_terms; t++) {
         bterm_t *term = sorted[t];
+        const bterm_bufs_t *tb = bt_bufs(b, term, 0);
+        bposting_t *slots =
+            term->small_idx == UINT32_MAX
+                ? NULL
+                : (bposting_t *)(void *)(b->small_arena.data + term->small_idx);
         post_off[t] = px_writer_tell(&w);
         occ_base[t] = posi_at;
-        posi_at += term->occs.len;
+        posi_at += tb ? tb->occs.len : 0;
         if (term->df <= PX_INLINE_MAX) {
             /* Inline stream: raw varint deltas, no block headers. */
             block.len = 0;
             for (uint32_t x = 0; x < term->df; x++) {
-                bposting_t *post = &term->small[x];
-                uint32_t prev_doc = x ? term->small[x - 1].docid : 0;
+                bposting_t *post = &slots[x];
+                uint32_t prev_doc = x ? slots[x - 1].docid : 0;
                 uint8_t vb[10];
                 size_t vn = px_varint_put(vb, post->docid - prev_doc);
                 if (px_buf_push(&block, vb, vn) != 0)
@@ -1225,10 +1305,14 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
                 vn = px_varint_put(vb, post->tf);
                 if (px_buf_push(&block, vb, vn) != 0)
                     goto done;
+                uint32_t *pool = post->n_lines
+                                     ? (uint32_t *)(void *)(b->small_arena.data +
+                                                            post->occ_off)
+                                     : NULL;
                 uint64_t prev_seq = 0;
                 for (uint32_t li = 0; li < post->n_lines; li++) {
-                    vn = px_varint_put(vb, post->seqs[li] - prev_seq);
-                    prev_seq = post->seqs[li];
+                    vn = px_varint_put(vb, pool[post->n_lines + li] - prev_seq);
+                    prev_seq = pool[post->n_lines + li];
                     if (px_buf_push(&block, vb, vn) != 0)
                         goto done;
                 }
@@ -1239,8 +1323,8 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
             post_len[t] = px_writer_tell(&w) - post_off[t];
             continue;
         }
-        if (term->posts.len &&
-            px_writer_write(&w, term->posts.data, term->posts.len) != 0)
+        if (tb && tb->posts.len &&
+            px_writer_write(&w, tb->posts.data, tb->posts.len) != 0)
             goto done;
         post_len[t] = px_writer_tell(&w) - post_off[t];
     }
@@ -1255,9 +1339,9 @@ int pidx_builder_finish(pidx_builder *b, const char *path) {
     /* Occurrences stream term by term from the per-term POSI bytes: no
      * whole-section copy is materialized. */
     for (uint32_t t = 0; t < n_terms; t++) {
-        bterm_t *term = sorted[t];
-        if (term->occs.len &&
-            px_writer_write(&w, term->occs.data, term->occs.len) != 0)
+        const bterm_bufs_t *tb = bt_bufs(b, sorted[t], 0);
+        if (tb && tb->occs.len &&
+            px_writer_write(&w, tb->occs.data, tb->occs.len) != 0)
             goto done;
     }
     n_secs++;

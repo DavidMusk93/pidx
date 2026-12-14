@@ -143,6 +143,23 @@ were measured and only one survived:
 | accumulator drops the per-posting count array | 110.5 MiB | kept (smaller live bytes, simpler) |
 
 The fix this model points at is a pooled term store, not another local tweak:
-one arena for term strings, one size-class pool for posting slots, and a table
-of offsets instead of per-term heap pointers. That is the next item, and it is
-sized by these numbers rather than by intuition.
+one arena for term strings, one arena for posting slots, and a table of offsets
+instead of per-term heap pointers. **Implemented**: term strings live in
+never-moving 64 KiB chunks, posting slots and their occurrence pairs in one
+geometric arena, and the hash-table entry shrank from 104 to 48 bytes by moving
+the two block buffers into a side array.
+
+| Measurement (140k-term corpus) | Before | After |
+| --- | ---: | ---: |
+| build peak RSS | 110.5 MiB | **61.7 MiB** |
+| build wall time | 1.7 s | 0.80–0.85 s |
+| index bytes | 7 274 204 | 7 274 204 (identical) |
+
+The synthetic corpus is unchanged in bytes and in the same range in time
+(4.7–6.1 s), so the win is specific to dictionary-heavy corpora — which is the
+whole point: the per-term cost no longer scales with term count.
+
+Three dangling-pointer bugs were found on the way, all the same class: an arena
+that reallocates invalidates any pointer into it, so term strings must be
+chunked (never moved), posting slots referenced by offset, and a slot pointer
+taken only after its occurrence bytes have been appended.
