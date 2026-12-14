@@ -84,6 +84,8 @@ An item is closed only by a receipt; a theory is not closure.
 | A4 | Builder memory: encode each 64-posting block as it fills, drop the 32-byte posting struct and the separate occurrence arena | **closed: 55.8 MiB builder peak vs 80.8 MiB tantivy (0.69×), index bytes identical, build time unchanged** (see §3.3) | index growth > 2 % — not met (byte-identical) |
 | A5 | Index size: 1.40× tantivy today, positions dominate | ≤ 1.20× tantivy index bytes at equal query latency | any recall or latency regression beyond the aligned gate |
 | A5b | Drop the stored occurrence count (derivable from tf) | **closed: POST 13.50 → 10.86 MiB, index 31.0 → 28.3 MB (1.28× tantivy), digest unchanged** | none — measured |
+| A5a | Derive line numbers from a per-doc line-transition table (LIDX) | **closed: POSI 15.45 → 12.98 MiB, index 28.3 → 25.8 MB (1.16× tantivy), digest unchanged** | none — measured |
+| A4b | Per-term builder overhead: one block accumulator plus a small posting list per term dominates `peak_rss` on dictionary-heavy corpora (111 MiB for a 10.6 MiB corpus) | peak RSS within 2× the synthetic corpus ratio on a 140k-term corpus | rework would not pay if TERM/LIDX dominate real usage instead |
 | A6 | Query-level parallelism: independent readers over the same mmap, intra-query work split across cores | ≥ 3× single-thread throughput at 4 cores with per-query p50 unchanged | coordination cost exceeding the gain at k = 10 |
 | A7 | Decode throughput: varint gap/tf unpack is 13 % of query self time | ≥ 1.3× decode throughput on the same blocks, oracle green | share falls below 10 % (then it stops mattering) |
 

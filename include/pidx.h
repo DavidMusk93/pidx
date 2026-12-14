@@ -148,6 +148,7 @@ typedef struct {
     uint64_t occ_bits;   /* sum posting log2 C(L, k) */
     uint64_t post_bytes;
     uint64_t posi_bytes;
+    uint64_t lidx_bytes; /* per-doc line-start table */
     uint64_t term_bytes;
     uint64_t docs_bytes;
     uint64_t strn_bytes;

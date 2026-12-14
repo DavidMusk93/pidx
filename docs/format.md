@@ -80,10 +80,16 @@ as a compact varint stream (`docid_delta, tf`, then
 `min(tf, PX_OCC_STORE_CAP) x (seq_delta, line_delta)`) with no block header
 and no POSI entry; bit 31 of the TERM `df` field marks the mode.
 
-Occurrences (POSI): per posting, FOR-packed `seq_delta` and `line_delta`
-streams over the block's occurrences, up to PX_OCC_STORE_CAP pairs per
-posting. The line numbers are redundant with the sequence plus a per-doc
-line-start table and are scheduled for removal (roadmap A5a, worth ~5 MiB).
+Occurrences (POSI): per posting, one FOR-packed `seq_delta` stream over the
+block's occurrences, up to PX_OCC_STORE_CAP per posting. Since v6 there are no
+line deltas: a line number is a function of the token sequence plus the
+document's line transitions.
+
+LIDX: per-doc line transitions, as `(n_docs + 1) u32` payload offsets followed
+by the payload. Each doc's slice holds `(seq_delta, line_delta)` varint pairs
+from `(0, 1)`, i.e. where each new line starts in the token sequence; a doc
+with no entries is one line. Readers derive a posting's line numbers from this
+table, so the occurrence streams no longer pay for them.
 
 DELE (optional section): tombstone bitmap over docids (bit i =
 byte i/8, bit i%8), written by builders that saw explicit deletes

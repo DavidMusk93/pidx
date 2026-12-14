@@ -30,14 +30,17 @@ the price of random access (block headers, restart tables, alignment).
 
 ```text
 terms=1249 postings=8342186 occ_pairs=10840535
-bytes  TERM=0.02 POST=10.86 POSI=15.45 DOCS=0.38 STRN=0.25 total=26.97 MiB
+bytes  TERM=0.02 POST=10.86 POSI=12.98 LIDX=0.08 DOCS=0.38 STRN=0.25 total=24.57 MiB
 ideal  docid=2.71 tf=0.90 occ=11.20 total=14.81 MiB (14.89 bits/posting)
-ratio  postings section vs ideal = 1.78x (POST+POSI 26.31 MiB vs 14.81 MiB)
+ratio  postings section vs ideal = 1.61x (POST+POSI 23.84 MiB vs 14.81 MiB)
 ```
 
-Since v0.28.0 the POST payload carries two streams instead of three: an
-occurrence count is always `min(tf, PX_OCC_STORE_CAP)`, so it is derived
-rather than stored. That single derived field was 2.64 MiB of the index.
+Two derived fields have been removed so far. v0.28.0 dropped the stored
+occurrence count (always `min(tf, PX_OCC_STORE_CAP)`): 2.64 MiB. v0.29.0
+dropped the stored line numbers and added LIDX, the per-doc line transitions
+their values are derived from: POSI 15.45 → 12.98 MiB, LIDX 0.08 MiB on this
+corpus (its docs are nearly single-line; real code carries one transition per
+line, which is still far below one number per occurrence).
 
 | Stream | Spent | Bound | Overhead | Where it goes |
 | --- | ---: | ---: | ---: | --- |
@@ -77,7 +80,7 @@ the frontier, and why A6 (parallelism) and A7 (decode throughput) come after.
 
 | # | Change | Modelled saving | Risk |
 | --- | --- | --- | --- |
-| A5a | drop line numbers from POSI; add a per-doc line-start table | POSI 15.45 → ~8.8 MiB, table +1.6 MiB | phrase mode must recompute lines; needs a v6 occurrence codec |
+| A5a | **done in v0.29.0**: line numbers derived from a per-doc line-transition table | POSI 15.45 → 12.98 MiB, LIDX +0.08 MiB (synthetic) / +0.50 MiB (real headers corpus) | matches the model in direction, not in size: the saving depends on how many lines a corpus has |
 | A5b | **done in v0.28.0**: `nocc` was not moved to its own stream but removed — it is derivable from `tf` | POST 13.50 → 10.86 MiB (measured) | none: fewer streams, fewer decodes |
 | A5c | per-stream bit width heuristics (split hot/cold within a block) | POST −1…2 MiB | more headers, slower random access |
 | A6 | intra-query parallelism | latency ÷ cores at 4 threads | coordination; no format change |
@@ -94,3 +97,23 @@ being larger than the competitor while keeping a smaller builder footprint.
   distributions and far longer documents; re-run `make cost-model` there.
 - It says nothing about *time* limits: latency is bounded by work × per-byte
   cost, and per-byte cost is a property of the CPU and the unpack loop.
+
+## 6. Real-corpus check (2100 C headers, 10.6 MiB)
+
+The same model on a dictionary-heavy real corpus shows where the remaining
+weight is:
+
+| Stream | Bytes | Share |
+| --- | ---: | ---: |
+| TERM (139 991 terms) | 3.43 MiB | 49 % |
+| POST | 1.76 MiB | 25 % |
+| POSI | 1.18 MiB | 17 % |
+| LIDX | 0.50 MiB | 7 % |
+| DOCS + STRN | 0.06 MiB | 1 % |
+
+Two conclusions the synthetic corpus could not give: first, on real code the
+term dictionary is the largest section, not the postings; second, the builder's
+per-term bookkeeping (one open block plus a small posting list per term) is
+what dominates build memory there — 111 MiB peak for a 10.6 MiB corpus, versus
+39 MiB for the 69 MiB synthetic one. That per-term overhead is the next
+measured item, not a guess.
