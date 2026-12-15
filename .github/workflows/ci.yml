@@ -13,5 +13,7 @@ jobs:
         run: python3 scripts/check-public-tree.py
       - name: Deterministic tests vs brute-force oracles
         run: make test
+      - name: CLI smoke test (collection add/merge/phrase/delete)
+        run: make test-cli
       - name: Explorer parser parity (JS vs C engine)
         run: make fe-test
