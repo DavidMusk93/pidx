@@ -1,0 +1,17 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Public-tree privacy gate
+        run: python3 scripts/check-public-tree.py
+      - name: Deterministic tests vs brute-force oracles
+        run: make test
+      - name: Explorer parser parity (JS vs C engine)
+        run: make fe-test

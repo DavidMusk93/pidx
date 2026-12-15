@@ -50,7 +50,7 @@ filesystem. The same shape the fidx explorer unit uses.
 | `deploy/pidx-explorer.service`      | the unit installed at `/etc/systemd/system/`                                  |
 | `Makefile` (`fe-demo`, `fe-deploy`) | build the sample index, deploy the tree, restart, verify 200                  |
 | `tools/explorer/js/app.js`          | "Load sample index" button, fetches `./demo.pidx` and fails soft when absent  |
-| `<operator tunnel config>`     | two ingress rules (`<deployment-domain>`, `www.<deployment-domain>`)                              |
+| `<operator tunnel config>`          | two ingress rules (`<deployment-domain>`, `www.<deployment-domain>`)          |
 
 ## Verification gates
 
@@ -58,7 +58,7 @@ filesystem. The same shape the fidx explorer unit uses.
 | ------------- | --------------------------------------------------------------------------------------------------------- |
 | Unit          | `systemctl is-active pidx-explorer` → active                                                              |
 | Local         | `/pidx/`, `/pidx/js/core.js`, `/pidx/demo.pidx` → 200                                                     |
-| Public        | `https://<deployment-domain>/pidx/` → 200 (3958 B), assets and sample index 200                                     |
+| Public        | `https://<deployment-domain>/pidx/` → 200 (3958 B), assets and sample index 200                           |
 | Sample parses | the served `demo.pidx` parses in the explorer's own parser: 85 docs, 23 terms, `alpha beta` traces 4 hits |
 | Config safety | tunnel config backed up before editing, YAML revalidated (26 rules)                                       |
 

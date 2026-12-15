@@ -94,7 +94,7 @@ included in query timings; treat as smoke evidence, not scores):
 65 files from ogit + ostore sources (184,333 tokens, 11,054 terms)
 indexed in 0.37 s to a 1,046,436-byte snapshot; BM25 and phrase
 queries returned in 12–26 ms wall time including process startup.
-Corpus: `find src vendor <additional-source-trees>/src -name '*.rs|*.c|*.h|*.html|*.md|*.toml' -size -512k`.
+Corpus: `find src vendor <additional-source-trees> -name '*.rs|*.c|*.h|*.html|*.md|*.toml' -size -512k` (operator-local; not distributed).
 
 ## Correctness oracle gate (round 22)
 

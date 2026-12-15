@@ -8,7 +8,7 @@ OBJS    := $(subst src/,build/,$(SRCS:.c=.o))
 ZIG     ?= zig
 FILCC   ?= filcc
 
-.PHONY: all test test-filc test-cli bench compare release clean
+.PHONY: all test test-filc test-cli bench compare release clean lint-public hooks
 
 all: build/libpidx.a build/libpgraph.a build/libpidx.so build/pidx-dst
 
@@ -52,6 +52,7 @@ test-cli: build/pidx-cli
 	@echo "cli ok"
 
 test: build/pidx-dst
+	@python3 scripts/check-public-tree.py
 	./build/pidx-dst 1
 	./build/pidx-dst 42
 	./build/pidx-dst 1592594996
@@ -163,6 +164,16 @@ fe-deploy: fe-demo
 	@sleep 0.3
 	curl -fsS -o /dev/null -w 'fe: HTTP %{http_code} on /pidx/\n' \
 	      http://127.0.0.1:$(FE_PORT)/pidx/
+
+# Public-tree privacy gate: tracked files must not carry personal or
+# deployment identifiers (hostnames, personal domains, private paths/IPs,
+# real emails). Receipts must record generic values (benchmark-host).
+lint-public:
+	@python3 scripts/check-public-tree.py
+
+hooks:
+	git config core.hooksPath .githooks
+	@echo "hooks installed: .githooks/pre-commit runs lint-public"
 
 # Markdown layout gate (flowkit md-lint): tables and declared ASCII graphs in
 # hand-written docs. Generated receipts and auto-bench reports are excluded --

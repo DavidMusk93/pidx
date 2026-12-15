@@ -68,8 +68,11 @@ both benches, rewrites the receipt).
 
 ## Real corpus (second dataset)
 
-923 real source files (ogit + ostore + flowkit `src/`, ≤512 KiB each,
-sorted-path order, `file%05d.txt` copies; receipt
+923 real source files (≤512 KiB each, sorted-path order, `file%05d.txt`
+copies). The corpus itself is **not distributed with this repository** — it
+is operator-supplied local input (third-party source trees must not be
+committed here); pass its path as the corpus argument to
+`bench/compare/run_compare.py` to reproduce (receipt
 `bench/compare/comparison-corpus-real-receipt.json`). Real identifier
 queries; line deltas >1 occur here (unlike the synthetic corpus).
 

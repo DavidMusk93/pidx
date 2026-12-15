@@ -24,7 +24,7 @@ the gate carry `aligned: false` and no speedup, and the run exits non-zero.
 
 ## 1. Aligned position (receipt-bound)
 
-Host `benchmark-host`, gcc 12.2.0 `-O3`, tantivy 0.22.1, 20 000 docs / 69 MB,
+Linux x86_64, gcc 12.2.0 `-O3`, tantivy 0.22.1, 20 000 docs / 69 MB,
 3 rounds × 200 iters, medians: `bench/compare/comparison-receipt.json`.
 
 | Query class                           | pidx     | tantivy  | ratio     | pidx rows: decoded postings / scored docs / blocks skipped |
