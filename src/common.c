@@ -4,6 +4,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* _pext_u64 (BMI2) needs its intrinsic header; compilers that define
+ * __BMI2__ by default (e.g. x86-64-v3 baselines) otherwise leave it
+ * implicitly declared, which -Werror (and newer GCC defaults) rejects. */
+#if defined(__BMI2__)
+#include <immintrin.h>
+#endif
+
 _Static_assert(sizeof(px_header_t) == 64, "px_header_t must pack to 64B");
 _Static_assert(PX_DIR_ENTRY_LEN == 24, "dir entry is 24B");
 

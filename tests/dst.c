@@ -696,6 +696,38 @@ static void test_modes_and_deletes(void) {
           "exact hand rc");
     CHECK(gn == 4 && got[0].docid == 0 && got[0].score == 2.0f,
           "exact alpha counts");
+    /* Phrase over a merged index: merge writes block postings even at
+       small df, exercising the cursor block path (count derived from
+       df) that inline terms bypass. Regression: search_phrase once
+       left cursor.df unset, so phrase returned 0 hits post-merge. */
+    const char *segpaths[2] = {"/tmp/pidx-dst-modes-seg0.pidx",
+                               "/tmp/pidx-dst-modes-seg1.pidx"};
+    const char *mpath = "/tmp/pidx-dst-modes-merged.pidx";
+    for (int half = 0; half < 2; half++) {
+        pidx_builder *sb = pidx_builder_new2(0, (uint32_t)half * 2);
+        for (int d = half * 2; d < half * 2 + 2; d++) {
+            char pth[32];
+            snprintf(pth, sizeof pth, "h%d.txt", d);
+            pidx_builder_add_doc(sb, pth, (uint32_t)strlen(pth), NULL, 0,
+                                 hand[d], strlen(hand[d]), NULL);
+        }
+        CHECK(pidx_builder_finish(sb, segpaths[half]) == PIDX_OK,
+              "phrase seg build");
+    }
+    CHECK(pidx_merge(segpaths, 2, mpath) == PIDX_OK, "phrase merge");
+    pidx_reader *mr = pidx_open(mpath, 0, &err);
+    CHECK(mr != NULL, "phrase merged open");
+    if (mr) {
+        CHECK(pidx_search_mode(mr, s, "alpha beta", PIDX_MODE_PHRASE, 10,
+                               got, &gn) == PIDX_OK,
+              "phrase merged rc");
+        CHECK(gn == 3 && got[0].docid == 0 && got[0].score == 2.0f,
+              "phrase merged hits");
+        pidx_close(mr);
+    }
+    remove(segpaths[0]);
+    remove(segpaths[1]);
+    remove(mpath);
     pidx_scratch_free(s);
     pidx_close(r);
     remove(path);
@@ -795,6 +827,46 @@ static void test_modes_and_deletes(void) {
           "tomb exact search");
     CHECK(!hit_in(got, gn, 9), "tombstone doc excluded after merge");
     CHECK(!hit_in(got, gn, 17), "segment-marked doc excluded after merge");
+    /* df in the merged TERM must count written postings only (deleted
+       docs compacted away). Regression: df summed input dfs, so block
+       counts derived from df desynced and POSI decode failed. */
+    {
+        uint32_t want_df = 0;
+        int occ_doc = -1;
+        for (int d = 0; d < 30; d++) {
+            if (d == 9 || d == 17)
+                continue;
+            const char *p = doc_texts[d];
+            int has = 0;
+            while (*p) {
+                while (*p == ' ' || *p == '\n')
+                    p++;
+                const char *st = p;
+                while (*p && *p != ' ' && *p != '\n')
+                    p++;
+                if ((size_t)(p - st) == 5 && memcmp(st, "alpha", 5) == 0) {
+                    has = 1;
+                    break;
+                }
+            }
+            if (has) {
+                want_df++;
+                if (occ_doc < 0)
+                    occ_doc = d;
+            }
+        }
+        uint32_t got_df = 0;
+        CHECK(pidx_term_df(r, "alpha", &got_df) == PIDX_OK, "tomb df rc");
+        CHECK(got_df == want_df, "tomb merge df counts written postings");
+        if (occ_doc >= 0) {
+            uint32_t seqs[64], lines[64], nn = 0;
+            CHECK(pidx_doc_term_occs(r, s, "alpha", (uint32_t)occ_doc, seqs,
+                                     lines, 64,
+                                     &nn) == PIDX_OK &&
+                      nn > 0,
+                  "tomb merged occs decode");
+        }
+    }
     pidx_scratch_free(s);
     pidx_close(r);
     remove(seg0);

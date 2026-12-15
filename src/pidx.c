@@ -3665,6 +3665,7 @@ static int search_phrase(pidx_reader *r, pidx_scratch *s, const char *query,
     c.metrics = &s->metrics;
     c.inline_term = metas[0].inline_postings;
     c.inline_df = metas[0].df;
+    c.df = metas[0].df; /* block path derives its count from df */
     c.meta_post_off = metas[0].post_off;
     c.meta_post_len = metas[0].post_len;
     c.ordinal = metas[0].ordinal;
@@ -3829,6 +3830,7 @@ typedef struct {
     uint32_t *seqs;
     uint32_t n_lines_total;
     uint32_t n;
+    uint32_t added; /* postings added for the current term (post-tombstone) */
 } merge_ctx_t;
 
 static int ctx_is_deleted(const merge_ctx_t *ctx, uint32_t docid) {
@@ -3913,6 +3915,7 @@ static int merge_add_posting(merge_ctx_t *ctx, uint32_t docid, uint32_t tf,
                              uint32_t n_lines) {
     if (ctx_is_deleted(ctx, docid))
         return 0; /* compacted away */
+    ctx->added++;
     if (ctx->n == PX_POST_BLOCK && merge_flush_block(ctx) != 0)
         return -1;
     uint32_t i = ctx->n++;
@@ -4268,13 +4271,13 @@ int pidx_merge2(const char *const *segment_paths, uint32_t n_segments,
         mt->occ_base = posibuf.len;
         ctx.n = 0;
         ctx.n_lines_total = 0;
+        ctx.added = 0;
         /* all segments carrying this term, in docid order */
         for (uint32_t oi = 0; oi < n_segments; oi++) {
             if (iters[oi].done)
                 continue;
             if (iters[oi].term_len == blen &&
                 memcmp(iters[oi].term, bterm, blen) == 0) {
-                mt->df += iters[oi].meta.df;
                 if (merge_feed_term(&ctx, iters[oi].r, &iters[oi].meta) != 0)
                     goto done;
                 term_iter_advance(&iters[oi]);
@@ -4282,6 +4285,10 @@ int pidx_merge2(const char *const *segment_paths, uint32_t n_segments,
         }
         if (merge_flush_block(&ctx) != 0)
             goto done;
+        /* df must count postings actually written: tombstoned docs are
+           compacted away, so the input df sum overstates the output and
+           readers (which derive block counts from df) would desync. */
+        mt->df = ctx.added;
         mt->post_len = px_writer_tell(&w) - mt->post_off;
     }
     secs[n_secs].len = px_writer_tell(&w) - post_start;
