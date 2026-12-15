@@ -4042,6 +4042,7 @@ static int merge_feed_term(merge_ctx_t *ctx, pidx_reader *r,
         if (bad)
             return -1;
         off += PX_POST_HDR + payload_len;
+        occ_pos += occ_len; /* next block's POSI follows this block's */
     }
     return 0;
 }

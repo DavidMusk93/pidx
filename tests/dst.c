@@ -654,6 +654,60 @@ static int hit_in(pidx_hit *hits, uint32_t n, uint32_t docid) {
     return 0;
 }
 
+/* Merge of segments whose hot terms span multiple 64-posting blocks:
+ * merge_feed_term must advance its POSI offset per block (occ_pos).
+ * Regression: it never did, so block 2+ read block 1's occurrence
+ * stream and pidx_merge failed outright (rc=-1) on any corpus whose
+ * segment-local df exceeded one block -- e.g. ogit's index build
+ * over a ~1000-file repo. */
+static void test_merge_multiblock(void) {
+    const char *segpaths[2] = {"/tmp/pidx-dst-mb-seg0.pidx",
+                               "/tmp/pidx-dst-mb-seg1.pidx"};
+    const char *mpath = "/tmp/pidx-dst-mb-merged.pidx";
+    const int per_seg = 200;
+    for (int half = 0; half < 2; half++) {
+        pidx_builder *b = pidx_builder_new2(0, (uint32_t)half * per_seg);
+        CHECK(b != NULL, "mb builder");
+        for (int d = 0; d < per_seg; d++) {
+            char pth[32], txt[64];
+            int gid = half * per_seg + d;
+            snprintf(pth, sizeof pth, "mb%03d.txt", gid);
+            snprintf(txt, sizeof txt, "alpha beta gamma tok%d\n", gid);
+            CHECK(pidx_builder_add_doc(b, pth, (uint32_t)strlen(pth), NULL,
+                                       0, txt, strlen(txt), NULL) == PIDX_OK,
+                  "mb add");
+        }
+        CHECK(pidx_builder_finish(b, segpaths[half]) == PIDX_OK, "mb seg");
+    }
+    CHECK(pidx_merge(segpaths, 2, mpath) == PIDX_OK, "mb merge multiblock");
+    int err = 0;
+    pidx_reader *r = pidx_open(mpath, 0, &err);
+    CHECK(r != NULL, "mb open");
+    if (!r)
+        return;
+    uint32_t df = 0;
+    CHECK(pidx_term_df(r, "alpha", &df) == PIDX_OK &&
+              df == (uint32_t)(2 * per_seg),
+          "mb merged df");
+    pidx_scratch *s = pidx_scratch_new();
+    pidx_hit got[16];
+    uint32_t gn = 0;
+    CHECK(pidx_search_mode(r, s, "alpha beta", PIDX_MODE_PHRASE, 10, got,
+                           &gn) == PIDX_OK &&
+              gn == 10,
+          "mb phrase over merged multiblock");
+    uint32_t seqs[16], lines[16], nn = 0;
+    CHECK(pidx_doc_term_occs(r, s, "beta", 250, seqs, lines, 16, &nn) ==
+              PIDX_OK &&
+          nn == 1 && seqs[0] == 1,
+          "mb occs in later block");
+    pidx_scratch_free(s);
+    pidx_close(r);
+    remove(segpaths[0]);
+    remove(segpaths[1]);
+    remove(mpath);
+}
+
 static void test_modes_and_deletes(void) {
     /* --- hand corpus for phrase --- */
     static const char *hand[] = {
@@ -1493,6 +1547,7 @@ int main(int argc, char **argv) {
     run_seed_segmented(seed + 6000, 30, 4);
     test_graph(seed + 2000);
     test_modes_and_deletes();
+    test_merge_multiblock();
     test_corruption();
     test_lines_only_lookup();
     test_builder_inputs();
